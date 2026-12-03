@@ -8,7 +8,7 @@
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash",
-    "run_worker_first": ["/fichas-api/*", "/api/*", "/admin*", "/pedido*", "/seguimiento*"]
+    "run_worker_first": ["/fichas-api/*", "/api/*", "/admin*", "/pedido*", "/seguimiento*", "/", "/catalogo", "/catalogo/", "/salas", "/salas/", "/comedores", "/comedores/", "/dormitorios", "/dormitorios/", "/a-medida", "/a-medida/", "/visitanos", "/visitanos/", "/guayaquil", "/guayaquil/", "/proyectos", "/proyectos/", "/privacidad", "/privacidad/"]
   },
   "r2_buckets": [
     // Fichas y fotos del dueño; la tienda guarda aquí las fotos listas, bajo el prefijo tienda/.
