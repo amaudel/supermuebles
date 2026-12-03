@@ -1,0 +1,62 @@
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-cart" viewBox="0 0 24 24"><path d="M3 4h2l3 11h11l2-8H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></symbol>
+<symbol id="i-box" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4m-9 4v10"/></symbol>
+<symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-14 5h4"/></symbol>
+<symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7"/></symbol>
+</defs></svg>
+__SHARED_HEADER__
+<div class="notice"><strong>Vista de prueba para Milton.</strong> No guarda pedidos ni procesa pagos. No ingreses datos personales.</div>
+<main>
+<a class="store-return" href="/catalogo">← Volver al catálogo principal</a>
+<div class="eyebrow">Compra en línea</div><h1 id="title" tabindex="-1">Catálogo de prueba</h1>
+<ol class="steps" aria-label="Progreso de compra"><li id="step0">1. Catálogo</li><li id="step1">2. Carrito</li><li id="step2"><button id="review-step" class="step-button" type="button" disabled>3. Revisar pedido</button></li><li id="step3">4. Cotizar o pagar</li></ol>
+<div class="layout">
+<div>
+<section id="stage0" hidden><p class="muted headrow">Explora las siete fichas y abre un modelo para elegir sus variantes. Los precios mostrados incluyen IVA.</p><div id="products" class="products"></div></section>
+<section id="detail" hidden><a class="back-link" href="/pedido/prueba-milton/catalogo">← Volver al catálogo de prueba</a><div id="detail-body"></div></section>
+<section id="stage1" class="card" hidden><h2>Tu carrito</h2><p class="mini muted">Los muebles quedan guardados en este navegador.</p><div id="lines"></div><div class="actions"><a href="/catalogo" class="plain nav-button">Seguir viendo muebles</a><button id="review" class="primary">Revisar pedido</button></div></section>
+<section id="stage2" class="card" hidden><h2>Revisa tu pedido</h2><p class="meta mini" id="draft-feedback" role="status" hidden></p><section class="delivery" aria-labelledby="delivery-title"><h3 id="delivery-title">Entrega o retiro</h3>
+<p class="muted mini">Escoge el destino de prueba. La selección se conserva en esta pestaña. No ingreses datos personales.</p>
+<div class="delivery-fields"><label>Modalidad<select id="delivery-mode"><option value="envio">Entrega a domicilio</option><option value="retiro">Retiro en Turi, sin costo</option></select></label><label id="city-field">Destino<select id="delivery-city"><option value="">Elegir ciudad</option><option value="cuenca">Cuenca</option><option value="guayaquil">Guayaquil</option><option value="quito">Quito</option><option value="otro">Otra ciudad</option></select></label></div>
+<p id="delivery-result" class="meta" role="status"></p>
+<details id="delivery-options" hidden><summary>Detalles de entrega (opcional)</summary>
+<div class="delivery-fields" id="access-fields"><label>Sector de prueba<input id="sector" type="text" maxlength="50" autocomplete="off" placeholder="Ej. Norte"></label><label>Tipo de entrega<select id="delivery-service"><option value="puerta">Hasta la puerta</option><option value="interior">Dentro del domicilio</option><option value="armado">Con armado o instalación</option></select></label><label>Acceso al domicilio<select id="access"><option value="planta">Planta baja o acceso directo</option><option value="ascensor">Ascensor por revisar</option><option value="escaleras">Escaleras</option><option value="desconocido">Aún no sé</option></select></label><label>Modalidad del mueble<select id="purchase-type"><option value="piezas">Solo las piezas elegidas</option><option value="juego">Quiero cotizar el juego completo</option></select></label></div>
+
+<div id="local-coords" class="meta" hidden><p class="mini">En Cuenca se calcula distancia en línea recta desde la fábrica de Turi. Puedes usar un punto ficticio.</p><div class="delivery-fields"><label>Latitud<input id="local-lat" inputmode="decimal" placeholder="Ej. -2.90"></label><label>Longitud<input id="local-lon" inputmode="decimal" placeholder="Ej. -79.01"></label></div><button type="button" id="demo-point" class="plain">Usar punto de ejemplo</button></div>
+<label id="special-field" class="delivery-check"><input type="checkbox" id="special-delivery"> Entrega especial: escaleras, maniobras o instalación por revisar</label>
+<details id="rate-panel" hidden><summary>Configurar tarifas de prueba</summary>
+<p class="mini muted">Solo Cuenca usa zonas por distancia en esta prueba. Quito y Guayaquil se cotizan por separado. Una tarifa vacía obliga a cotizar.</p>
+<div class="delivery-fields rate-grid" aria-label="Rangos de Cuenca"><label>Zona 1 hasta (km)<input inputmode="decimal" id="r1-max" value="5"></label><label>Tarifa zona 1 (USD)<input inputmode="decimal" id="r1-fee" placeholder="Sin definir"></label><label>Zona 2 hasta (km)<input inputmode="decimal" id="r2-max" value="12"></label><label>Tarifa zona 2 (USD)<input inputmode="decimal" id="r2-fee" placeholder="Sin definir"></label><label>Zona 3 hasta (km)<input inputmode="decimal" id="r3-max" value="25"></label><label>Tarifa zona 3 (USD)<input inputmode="decimal" id="r3-fee" placeholder="Sin definir"></label></div>
+<button type="button" class="plain" id="sample-rates">Cargar valores de ejemplo</button>
+</details></details></section><div id="review-lines"></div><div class="actions"><a href="/pedido/prueba-milton/carrito" class="plain nav-button">Editar carrito</a><div id="checkout-action"><span class="checkout-action-caption" id="checkout-action-caption"></span><button id="order" class="primary">Continuar</button></div></div></section>
+<section id="stage3" class="card" hidden>
+<h2 class="control"><svg class="i" aria-hidden="true"><use href="#i-box"/></svg><span id="final-heading">Seguimiento del pedido</span></h2>
+<p id="receipt" class="meta"></p><p id="details-summary" class="mini muted"></p><p id="order-status" class="status" role="status"></p>
+<div id="quote-panel" hidden>
+<p class="muted">Usa un ejemplo para seguir al pago o ajusta los importes si quieres probar otro caso.</p><button id="quote-example" class="primary" type="button">Usar cotización de ejemplo</button>
+<details id="quote-sim"><summary>Editar importes de la prueba</summary>
+<p class="mini muted">Los importes ingresados no son una tarifa ni un compromiso de entrega.</p>
+<div class="delivery-fields"><label>Muebles confirmados (USD)<input id="quote-items" inputmode="decimal" placeholder="Sin confirmar" autocomplete="off"></label><label>Flete total de prueba (USD)<input id="quote-fee" inputmode="decimal" placeholder="Sin monto" autocomplete="off"></label><label>Servicios adicionales (USD)<input id="quote-service" inputmode="decimal" value="0" autocomplete="off"></label><label>Fabricación (días de prueba)<input id="quote-production" inputmode="numeric" placeholder="Ej. 8" autocomplete="off"></label><label>Entrega (días de prueba)<input id="quote-transit" inputmode="numeric" placeholder="Ej. 3" autocomplete="off"></label></div>
+<button id="quote-send" class="plain" type="button">Preparar propuesta de prueba</button><p id="quote-error" class="mini" role="alert"></p>
+</details></div>
+<section id="quote-offer" class="offer-card" hidden aria-labelledby="quote-title">
+<h3 id="quote-title">Total para la simulación</h3>
+<p class="mini muted">Valores de prueba. No son tarifas ni plazos confirmados.</p>
+<dl class="offer-breakdown">
+<div><dt>Muebles con IVA</dt><dd id="offer-items"></dd></div>
+<div><dt>Envío</dt><dd id="offer-shipping"></dd></div>
+<div><dt>Servicios adicionales</dt><dd id="offer-services"></dd></div>
+<div class="offer-total"><dt>Total a pagar (simulado)</dt><dd id="offer-total"></dd></div>
+</dl>
+<p id="quote-description" class="mini muted"></p>
+<div id="quote-action"><span class="quote-action-total" id="offer-mobile-total"></span><button id="quote-accept" class="primary control" type="button"><svg class="i" aria-hidden="true"><use href="#i-card"/></svg> Aceptar y pagar (simulado)</button></div>
+<button id="quote-edit" class="plain" type="button">Editar importes de prueba</button>
+</section>
+<p id="pay-explainer" class="muted">Puedes abrir de nuevo el simulador sin cambiar el pedido.</p>
+<div class="actions"><button id="pay" class="primary control"><svg class="i" aria-hidden="true"><use href="#i-card"/></svg>Abrir PayPhone de prueba</button><button id="edit-order" class="plain" type="button">Volver a revisar pedido</button><button id="reset" class="plain">Iniciar otra prueba</button></div></section>
+</div>
+<aside class="summary" aria-labelledby="summary-title">
+<h2 id="summary-title"><svg class="i" aria-hidden="true"><use href="#i-cart"/></svg> Resumen</h2><div id="mini-lines"></div><div class="row"><span>Subtotal con IVA</span><strong id="subtotal" class="money">$0,00</strong></div><div class="row"><span>Envío</span><strong id="summary-delivery">Por confirmar</strong></div><div class="row"><span>Servicios</span><strong id="summary-services">Por confirmar</strong></div><div class="row total"><span>Total con entrega</span><strong id="summary-total">Por confirmar</strong></div><button type="button" class="primary full" id="summary-next">Ir al carrito</button><p class="note">El subtotal de los productos conserva el IVA. El pago se habilita cuando se confirma la entrega y el total.</p>
+</aside></div></main>
+<dialog id="payment" class="dialog" aria-labelledby="dialog-title"><div class="eyebrow">Simulador de pago</div><h2 id="dialog-title">PayPhone de prueba</h2><p id="sim-amount"></p><p class="muted">Importe de prueba. No se pide tarjeta ni se realiza ningún cargo.</p><div class="actions"><button id="approve" class="primary">Simular pago</button><button id="cancel" class="plain">Volver sin pagar</button></div></dialog>
+<div id="live" class="sr" role="status" aria-live="polite"></div>

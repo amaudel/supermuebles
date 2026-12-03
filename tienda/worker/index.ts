@@ -1,3 +1,5 @@
+import { withStorefront } from "./storefront/experience.js";
+import { storefrontAssets } from "./storefront/assets.generated.js";
 // API de las fichas de producto (fase 0 de la tienda).
 // Solo atiende /fichas-api/*; el resto del sitio lo sirven los archivos estáticos.
 //
@@ -341,7 +343,7 @@ async function rutas(request: Request, env: Env, url: URL): Promise<Response> {
   return error('No encontrado.', 404);
 }
 
-export default {
+const originalWorker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) return api(request, env, url);
@@ -364,3 +366,5 @@ export default {
     ctx.waitUntil(limpiarTienda(env));
   },
 } satisfies ExportedHandler<Env>;
+
+export default { ...originalWorker, fetch: withStorefront(originalWorker.fetch, storefrontAssets) };
