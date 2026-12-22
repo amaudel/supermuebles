@@ -10,6 +10,18 @@ export function withStorefront(original,{html,header,css,cart}) {
   const url=new URL(request.url);const path=url.pathname.replace(/\/$/,"")||"/";
   if(url.hostname!==hostname)return original.call(this,request,env,ctx);
   const get=request.method==="GET",head=request.method==="HEAD";
+  // PayPhone puede redirigir al navegador a esta ruta. Los parámetros de la
+  // URL no acreditan una transacción; hasta conectar Confirm en el servidor
+  // nunca se muestran pagos aprobados ni se modifican pedidos.
+  if(path==="/pago/resultado"){
+   const responseHeaders={...demoHeaders,"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'","Permissions-Policy":"camera=(), microphone=(), geolocation=()"};
+   if(!get&&!head)return new Response(null,{status:405,headers:{...responseHeaders,Allow:"GET, HEAD"}});
+   const hasReference=url.searchParams.has("id")&&url.searchParams.has("clientTransactionId");
+   const message=hasReference?"Recibimos el retorno de PayPhone. El pago aún no ha sido verificado.":"Esta es la página de retorno de PayPhone. Aún no hay una transacción que verificar.";
+   const page='<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Resultado de pago | Supermuebles Cuenca</title><style>*{box-sizing:border-box}body{margin:0;background:#f4f1ec;color:#241e18;font:16px/1.55 system-ui,sans-serif;display:grid;min-height:100vh;place-items:center;padding:24px}main{max-width:520px;background:white;border:1px solid #dfd7cc;border-radius:16px;padding:clamp(24px,6vw,44px)}small{font-size:12px;letter-spacing:.12em;font-weight:700;color:#735335}h1{font-size:clamp(26px,6vw,36px);line-height:1.1;margin:18px 0}p{margin:0 0 18px}.badge{display:inline-block;background:#fff1d7;color:#664400;padding:5px 10px;border-radius:6px;font-size:13px;font-weight:700}a{display:inline-block;margin-top:8px;color:#fff;background:#594431;padding:11px 18px;border-radius:7px;text-decoration:none;font-weight:650}a:focus-visible{outline:3px solid #b88045;outline-offset:4px}</style></head><body><main><small>SUPERMUEBLES CUENCA</small><h1>Resultado del pago</h1><p class="badge">AMBIENTE DE PRUEBA · NO CONFIRMADO</p><p>'+message+'</p><p>La integración está en configuración. No se ha confirmado ningún cobro ni se ha cambiado el estado de un pedido.</p><a href="/pedido/prueba-milton/checkout">Volver al checkout de prueba</a></main></body></html>';
+   return new Response(head?null:page,{headers:responseHeaders});
+  }
+
   if(path===base||path.startsWith(base+"/")){
    if(!get&&!head)return new Response(null,{status:405,headers:{...demoHeaders,Allow:"GET, HEAD"}});
    if(path===base+"/interfaz.css"||path===base+"/interfaz.js"){
