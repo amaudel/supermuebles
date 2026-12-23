@@ -99,3 +99,13 @@ test("fictitious delivery profiles only; fulfillment advances in order and only 
  assert.equal((await run(GUEST,{action:"enter",token:a.code})).status,303);
  assert.equal((await run(ADMIN_GUEST,null,a.cookie)).status,401);
 });
+test("free delivery is automatic for standard online orders and enforced for special-service quotations",async()=>{
+ const {deliverySettings,DEFAULT}=await import("./payphone-settings.mjs");
+ const f={test:"yes",revision:"initial",freeShipping:"yes",iva:"15",production:"8",transit:"3",terms:"",inside:"",assembly:"","cuenca-mode":"zones","cuenca-fee":"","quito-mode":"quote","quito-fee":"","guayaquil-mode":"quote","guayaquil-fee":"","otro-mode":"quote","otro-fee":"","z1max":"5","z1fee":"","z2max":"12","z2fee":"","z3max":"25","z3fee":""};
+ assert.equal((await deliverySettings(req("/api/admin/configuracion-entrega",f,admin),env)).status,303);
+ const a=await invite();assert.match(await (await run(GUEST,null,a.cookie)).text(),/Envío gratis en compras online/);
+ const data={action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"guayaquil",service:"puerta","q_5-1":"1"};
+ assert.equal((await run(GUEST,data,a.cookie)).status,303);assert.match(await (await run(GUEST,null,a.cookie)).text(),/Total \$180.00 USD/);
+ const b=await invite();assert.equal((await run(GUEST,{...data,special:"yes"},b.cookie)).status,303);assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:b.id,shipping:"50",services:"0"},admin)).status,400);assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:b.id,shipping:"0",services:"0"},admin)).status,303);
+ assert.match(await (await run(GUEST,null,b.cookie)).text(),/Total \$180.00 USD/);
+});
