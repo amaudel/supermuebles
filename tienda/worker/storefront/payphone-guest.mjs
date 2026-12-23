@@ -1,0 +1,155 @@
+import {isAdmin,page,mac,eq} from "./payphone-probe.mjs";
+import {readSettings,configuredDelivery,taxSplit} from "./payphone-settings.mjs";
+import {calculateCart} from "./payphone-cart.mjs";
+import {prepareTest,confirmTest} from "./payphone.mjs";
+const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev",ORIGIN="https://"+HOST;
+export const GUEST="/pedido/invitado-prueba",ADMIN_GUEST="/api/admin/compras-invitado";
+const ENTRY=GUEST+"/entrar",RETURN="/pago/resultado",COOKIE="sm_guest_test",TTL=86400;
+const table="payphone_guest_test";
+const schema="CREATE TABLE IF NOT EXISTS "+table+" (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('INVITADO','SOLICITADO','COTIZADO','PAGO_SOLICITADO','PAGO_NO_INICIADO','PAGO_CONFIRMADO','PAGO_CANCELADO','REVOCADO')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lines_json TEXT, delivery_json TEXT, merchandise_cents INTEGER, shipping_cents INTEGER, services_cents INTEGER, total_cents INTEGER, base_cents INTEGER, tax_cents INTEGER, terms TEXT, production_days INTEGER, transit_days INTEGER, config_revision TEXT, payment_reference TEXT UNIQUE, provider_id INTEGER, interrupted_at TEXT)";
+const validToken=t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t);
+const now=()=>Math.floor(Date.now()/1000),iso=()=>new Date().toISOString();
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>"$"+(n/100).toFixed(2), token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+const hash=async t=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(t))),b=>b.toString(16).padStart(2,"0")).join("");
+const guestCookie=req=>(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="))?.slice(COOKIE.length+1)||"";
+const securePage=(title,body,status=200,extra={})=>page(title,body,status,{"Referrer-Policy":"same-origin",...extra});
+const guestBack='<p><a class="btn" href="'+GUEST+'">Ver mi compra de prueba</a></p>';
+const adminBack='<p><a class="btn" href="'+ADMIN_GUEST+'">Invitaciones y solicitudes TEST</a></p><p><a href="/admin/">Volver al panel</a></p>';
+const fail=(title,body,status=400)=>securePage(title,'<p>'+body+'</p>'+guestBack,status);
+const redirect=(loc,headers={})=>new Response(null,{status:303,headers:{Location:loc,"Cache-Control":"no-store","Referrer-Policy":"no-referrer",...headers}});
+const apiEnv=env=>({PAYPHONE_MODE:"TEST",PAYPHONE_TOKEN:env.PAYPHONE_TOKEN,PAYPHONE_STORE_ID:env.PAYPHONE_STORE_ID});
+const money=v=>{if(typeof v!=="string"||!/^\d{1,4}(?:\.\d{1,2})?$/.test(v))throw Error("Monto inválido");return Math.round(Number(v)*100);};
+const label=x=>({retiro:"Retiro en fábrica de Turi",cuenca:"Cuenca",quito:"Quito",guayaquil:"Guayaquil",otro:"Otra ciudad",puerta:"Hasta la puerta",interior:"Dentro del domicilio",armado:"Armado o instalación"})[x]||"Por confirmar";
+async function init(db){await db.prepare(schema).run();}
+async function byToken(db,t){if(!validToken(t))return null;try{return await db.prepare("SELECT * FROM "+table+" WHERE token_hash=? AND expires_at>? AND status<>'REVOCADO'").bind(await hash(t),now()).first();}catch(e){if(/no such table/i.test(String(e)))return null;throw e;}}
+async function byID(db,id){return await db.prepare("SELECT * FROM "+table+" WHERE id=?").bind(id).first();}
+function listItems(lines){return '<ul>'+lines.map(x=>'<li>'+x.qty+' × '+esc(x.model)+' · '+esc(x.variant)+' — '+fmt(x.line_cents)+'</li>').join("")+'</ul>';}
+function totals(row){return '<p>Muebles con IVA: '+fmt(row.merchandise_cents)+'<br>Envío: '+fmt(row.shipping_cents)+'<br>Servicios: '+fmt(row.services_cents)+'</p><h2>Total '+fmt(row.total_cents)+' USD</h2><p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p>';}
+function summary(row){const d=JSON.parse(row.delivery_json);return '<p>Solicitud <strong>'+esc(row.id)+'</strong> · '+esc(label(d.mode==="retiro"?"retiro":d.city))+' · '+esc(label(d.service))+(d.special?' · Maniobras especiales':'')+'</p>'+listItems(JSON.parse(row.lines_json));}
+const qStyles='style="width:100%;padding:10px;border:1px solid #c7bcae;border-radius:6px"';
+function guestCatalog(catalog){return '<p>Elige las piezas y la modalidad. Solo referencias de prueba; no ingreses datos personales. Las piezas que requieren confirmar precio y los juegos a medida quedan fuera de esta simulación.</p><form method="post" action="'+GUEST+'"><input type="hidden" name="action" value="request">'+catalog.map((p,i)=>'<details style="border:1px solid #d9d1c5;border-radius:8px;margin:14px 0;padding:12px"><summary style="cursor:pointer;font-weight:700">'+esc(p.name)+'</summary>'+(/^\/img\/catalogo\/[a-z0-9-]+\.webp$/.test(p.image||"")?'<img src="'+esc(p.image)+'" alt="'+esc(p.name)+'" style="width:100%;border-radius:8px;margin-top:12px">':'')+p.items.map((v,j)=>v.name?.trim()&&i+"-"+j!=="4-1"&&Number.isFinite(Number(v.price))&&Number(v.price)>0?'<label>'+esc(v.name)+' · '+fmt(Math.round(v.price*100))+' por unidad<input '+qStyles+' type="number" min="0" max="99" step="1" value="0" name="q_'+i+'-'+j+'"></label>':'<p>'+esc(v.name||"Variante pendiente de identificar")+' — requiere confirmar precio.</p>').join("")+'</details>').join("")+'<h2>Entrega</h2><label>Destino<select '+qStyles+' name="city"><option value="retiro">Retiro en Turi (sin costo)</option><option value="cuenca">Cuenca</option><option value="quito">Quito</option><option value="guayaquil">Guayaquil</option><option value="otro">Otra ciudad</option></select></label><label>Servicio<select '+qStyles+' name="service"><option value="puerta">Hasta la puerta</option><option value="interior">Dentro del domicilio</option><option value="armado">Con armado</option></select></label><label><input type="checkbox" name="special" value="yes"> Acceso especial, escaleras o maniobras</label><label><input type="checkbox" name="test" value="yes" required> Confirmo que es una compra de prueba sin cargo real.</label><button>Continuar con mi compra TEST</button></form>';}
+async function entryPage(){
+ // El fragmento nunca se envía al servidor ni aparece en un query de acceso.
+ const script='(()=>{const code=location.hash.slice(1);if(/^[0-9a-f]{64}$/.test(code)){history.replaceState(null,"",location.pathname);document.getElementById("invite-token").value=code;document.getElementById("invite-form").requestSubmit();}})();';
+ const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(script));
+ const b64=btoa(String.fromCharCode(...new Uint8Array(digest)));
+ return securePage("Compra como invitado",'<p>Este acceso es exclusivo para compradores de prueba invitados. Abre el enlace privado que te entregó Supermuebles o pega su código de prueba.</p><form id="invite-form" method="post" action="'+GUEST+'"><input type="hidden" name="action" value="enter"><label>Código de invitación <input id="invite-token" name="token" type="password" autocomplete="off" '+qStyles+' required></label><button>Iniciar compra TEST</button></form><script>'+script+'</script>',200,{"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"+b64+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+}
+function viewGuest(row,catalog){
+ if(row.status==="INVITADO")return securePage("Elige tus muebles",guestCatalog(catalog),200,{"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+ if(row.status==="SOLICITADO")return securePage("Solicitud recibida",summary(row)+'<p>Subtotal con IVA: '+fmt(row.merchandise_cents)+'</p><p>Supermuebles debe aprobar el envío y los servicios antes de ofrecerte un precio final. No se solicitó pago.</p>'+guestBack);
+ const common=summary(row)+totals(row)+'<p>Fabricación orientativa: '+row.production_days+' días · Entrega orientativa: '+row.transit_days+' días.</p>'+(row.terms?'<p>Condiciones TEST: '+esc(row.terms)+'</p>':'');
+ if(row.status==="COTIZADO")return securePage("Tu cotización está lista",common+'<p>Importe fijado en el servidor. No puedes modificarlo desde este enlace. No se harán cargos reales.</p><form method="post" action="'+GUEST+'"><input type="hidden" name="action" value="pay"><label><input type="checkbox" name="test" value="yes" required> Acepto el total y confirmo que es una prueba.</label><button>Aceptar e ir a PayPhone TEST</button></form>'+guestBack);
+ if(row.status==="PAGO_CONFIRMADO")return securePage("Compra TEST confirmada",common+'<p>PayPhone confirmó este importe. Referencia de prueba: <strong>'+esc(row.payment_reference)+'</strong>. Transacción: '+esc(row.provider_id)+'. No hubo cargo ni pedido real.</p>'+guestBack);
+ if(row.status==="PAGO_CANCELADO")return securePage("Pago TEST cancelado",common+'<p>PayPhone confirmó la cancelación. No hubo cargo real.</p>'+guestBack);
+ if(row.status==="PAGO_NO_INICIADO")return securePage("Pago no iniciado",common+'<p>No pudimos iniciar PayPhone. Pide a Supermuebles una nueva invitación de prueba. No repitas el pago.</p>'+guestBack);
+ return securePage(row.interrupted_at?"Saliste de PayPhone sin confirmar":"Confirmación de pago pendiente",common+'<p>El pago todavía no está verificado. No repitas el pago; consulta este enlace o contacta a Supermuebles.</p>'+guestBack);
+}
+async function createRequest(db,row,f,catalog,settings){
+ if(f.get("test")!=="yes")throw Error("Confirma TEST");
+ const items=[];for(const [key,val] of f.entries()){if(!key.startsWith("q_"))continue;if(!/^q_\d{1,3}-\d{1,3}$/.test(key)||typeof val!=="string"||!/^(0|[1-9]\d?)$/.test(val))throw Error("Cantidad inválida");if(+val)items.push([key.slice(2),+val]);}
+ const lines=items.map(([id,qty])=>{const [i,j]=id.split("-").map(Number),p=catalog[i],v=p?.items?.[j];if(!v?.name?.trim()||id==="4-1")throw Error("Variante sin confirmar");const cents=Math.round(Number(v.price)*100);return {sku:id,model:p.name,variant:v.name,qty,unit_cents:cents,line_cents:cents*qty};});
+ const subtotal=lines.reduce((n,x)=>n+x.line_cents,0);
+ calculateCart(catalog,{mode:"retiro",purchaseType:"piezas",items,total:subtotal,revision:settings.revision},settings);
+ const city=f.get("city"),service=f.get("service");if(!["retiro","cuenca","quito","guayaquil","otro"].includes(city)||!["puerta","interior","armado"].includes(service))throw Error("Entrega inválida");
+ const d={mode:city==="retiro"?"retiro":"envio",city,service:city==="retiro"?"puerta":service,special:city!=="retiro"&&f.get("special")==="yes"};
+ const rule=configuredDelivery(d,settings);
+ let status="SOLICITADO",shipping=null,services=null,total=null,base=null,tax=null;
+ if(rule.available){shipping=rule.cents;services=rule.services;total=subtotal+shipping+services;if(!Number.isSafeInteger(total)||total>1000000)throw Error("Total fuera de límite");({base,tax}=taxSplit(total,settings));status="COTIZADO";}
+ const r=await db.prepare("UPDATE "+table+" SET status=?,lines_json=?,delivery_json=?,merchandise_cents=?,shipping_cents=?,services_cents=?,total_cents=?,base_cents=?,tax_cents=?,terms=?,production_days=?,transit_days=?,config_revision=?,updated_at=? WHERE id=? AND status='INVITADO' AND expires_at>?").bind(status,JSON.stringify(lines),JSON.stringify(d),subtotal,shipping,services,total,base,tax,settings.terms,settings.production,settings.transit,settings.revision,iso(),row.id,now()).run();
+ if(r.meta?.changes!==1)throw Error("Solicitud ya procesada");
+}
+async function approve(db,row,f,catalog,settings){
+ if(!row||row.status!=="SOLICITADO"||row.expires_at<=now()||f.get("test")!=="yes")throw Error("Solicitud no disponible");
+ const lines=JSON.parse(row.lines_json);
+ calculateCart(catalog,{mode:"retiro",purchaseType:"piezas",items:lines.map(x=>[x.sku,x.qty]),total:row.merchandise_cents,revision:settings.revision},settings);
+ // Reject changed individual item prices even if sum happens to match.
+ for(const x of lines){const [i,j]=x.sku.split("-").map(Number),p=catalog[i],v=p.items[j];if(Math.round(Number(v.price)*100)!==x.unit_cents||p.name!==x.model||v.name!==x.variant)throw Error("Catálogo cambió");}
+ const shipping=money(f.get("shipping")),services=money(f.get("services")),total=row.merchandise_cents+shipping+services;
+ if(total>1000000)throw Error("Importe fuera de límite");
+ const rule=configuredDelivery(JSON.parse(row.delivery_json),settings);
+ if(rule.available&&(shipping!==rule.cents||services!==rule.services))throw Error("Usa la tarifa configurada");
+ const {base,tax}=taxSplit(total,settings);
+ const r=await db.prepare("UPDATE "+table+" SET status='COTIZADO',shipping_cents=?,services_cents=?,total_cents=?,base_cents=?,tax_cents=?,terms=?,production_days=?,transit_days=?,config_revision=?,updated_at=? WHERE id=? AND status='SOLICITADO' AND expires_at>?").bind(shipping,services,total,base,tax,settings.terms,settings.production,settings.transit,settings.revision,iso(),row.id,now()).run();
+ if(r.meta?.changes!==1)throw Error("Solicitud ya procesada");
+}
+async function adminGuest(req,env,getCatalog){
+ if(!await isAdmin(req,env))return securePage("Acceso reservado","<p>Solo administradores.</p>",401);
+ if(req.method==="POST"){
+  if(req.headers.get("Origin")!==ORIGIN||Number(req.headers.get("Content-Length")||0)>8000)return securePage("Solicitud no autorizada","",403);
+  try{
+   const f=await req.formData(),action=f.get("action");
+   if(action==="invite"&&f.get("test")==="yes"){
+    await init(env.DB);const code=token(),id="INV-"+crypto.randomUUID().toUpperCase();
+    await env.DB.prepare("INSERT INTO "+table+" (id,token_hash,expires_at,status,created_at,updated_at) VALUES (?,?,?,'INVITADO',?,?)").bind(id,await hash(code),now()+TTL,iso(),iso()).run();
+    const link=ORIGIN+ENTRY+"#"+code;
+    return securePage("Invitación TEST creada",'<p>Enlace privado válido por 24 horas. Compártelo solo con la persona que probará la compra. No concede acceso al panel.</p><p style="overflow-wrap:anywhere"><a class="btn" href="'+link+'">Abrir como comprador invitado</a></p><label>Copiar enlace <textarea readonly rows="4" '+qStyles+'>'+esc(link)+'</textarea></label>'+adminBack);
+   }
+   if(action==="approve"){await approve(env.DB,await byID(env.DB,f.get("id")),f,await getCatalog(),await readSettings(env.DB));return redirect(ADMIN_GUEST+"?aprobado=1");}
+   if(action==="revoke"&&f.get("test")==="yes"){const r=await env.DB.prepare("UPDATE "+table+" SET status='REVOCADO',updated_at=? WHERE id=? AND status IN ('INVITADO','SOLICITADO','COTIZADO')").bind(iso(),f.get("id")).run();if(r.meta?.changes!==1)throw Error("No puedes revocar un pago iniciado");return redirect(ADMIN_GUEST+"?revocado=1");}
+   throw Error("Acción inválida");
+  }catch{return securePage("No se guardó la acción",'<p>Verifica la invitación, el estado y los importes. No se inició ningún pago.</p>'+adminBack,400);}
+ }
+ if(req.method!=="GET")return securePage("Método no permitido","",405);
+ try{
+  let rows=[];try{rows=(await env.DB.prepare("SELECT * FROM "+table+" ORDER BY created_at DESC LIMIT 50").all()).results||[];}catch(e){if(!/no such table/i.test(String(e)))throw e;}
+  const u=new URL(req.url),notice=u.searchParams.has("aprobado")?'<p style="color:#176448">Cotización aprobada. El invitado puede verla al actualizar su enlace.</p>':u.searchParams.has("revocado")?'<p>Invitación revocada.</p>':"";
+  const items=rows.map(r=>{const exp=r.expires_at<=now(),revocable=!exp&&["INVITADO","SOLICITADO","COTIZADO"].includes(r.status);return '<article style="border-top:1px solid #d9d1c5;padding:16px 0"><small>'+esc(r.id)+'</small><p><strong>'+esc(r.status.replaceAll("_"," "))+'</strong>'+(exp?" · Vencida":"")+'</p>'+(r.lines_json?summary(r):"")+(r.total_cents!==null?totals(r):r.merchandise_cents?'<p>Muebles: '+fmt(r.merchandise_cents)+'</p>':"")+(r.status==="SOLICITADO"&&!exp?'<form method="post" action="'+ADMIN_GUEST+'"><input type="hidden" name="action" value="approve"><input type="hidden" name="id" value="'+esc(r.id)+'"><label>Flete USD <input name="shipping" type="number" required min="0" max="9999.99" step=".01" '+qStyles+'></label><label>Servicios USD <input name="services" type="number" required min="0" max="9999.99" step=".01" value="0" '+qStyles+'></label><label><input type="checkbox" name="test" value="yes" required> Apruebo el importe TEST.</label><button>Aprobar cotización</button></form>':"")+(r.payment_reference?'<p>Referencia: '+esc(r.payment_reference)+(r.provider_id?' · Transacción: '+esc(r.provider_id):'')+'</p>':"")+(revocable?'<form method="post" action="'+ADMIN_GUEST+'"><input type="hidden" name="action" value="revoke"><input type="hidden" name="id" value="'+esc(r.id)+'"><input type="hidden" name="test" value="yes"><button>Revocar invitación</button></form>':"")+'</article>';}).join("");
+  return securePage("Compras de invitado TEST",'<p>Flujo aislado de los pedidos reales. Genera una invitación de 24 horas. El invitado selecciona sus muebles; si la entrega requiere cotización, la apruebas aquí. No se revelan códigos ya emitidos.</p>'+notice+'<form method="post" action="'+ADMIN_GUEST+'"><input type="hidden" name="action" value="invite"><label><input type="checkbox" name="test" value="yes" required> PayPhone sigue en ambiente TEST.</label><button>Crear enlace de prueba</button></form><h2>Solicitudes recientes ('+rows.length+')</h2>'+items+'<p><a href="/admin/">Volver al panel</a> · <a href="/api/admin/pedidos-prueba">Pedidos TEST anteriores</a></p>');
+ }catch{return securePage("Invitaciones no disponibles",adminBack,503);}
+}
+async function guestPay(req,env,row,f,fetcher){
+ if(row.status!=="COTIZADO"||f.get("test")!=="yes"||f.has("total")||!env.PAYPHONE_TOKEN||!env.PAYPHONE_STORE_ID)return fail("Pago no iniciado","La cotización no está disponible o ya se procesó.",409);
+ const tx="GUEST"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
+ const r=await env.DB.prepare("UPDATE "+table+" SET status='PAGO_SOLICITADO',payment_reference=?,updated_at=? WHERE id=? AND status='COTIZADO' AND payment_reference IS NULL AND expires_at>?").bind(tx,iso(),row.id,now()).run();
+ if(r.meta?.changes!==1)return fail("Pago ya solicitado","Consulta tu compra. No repitas el pago.",409);
+ try{
+  const cancelProof=await mac(env.PAYPHONE_TOKEN,"sm-guest-cancel-v1."+tx);
+  const p=await prepareTest(apiEnv(env),{id:tx,total:row.total_cents,base:row.tax_cents===0?0:row.base_cents,tax:row.tax_cents,exempt:row.tax_cents===0?row.total_cents:0,cancelProof},fetcher);
+  return redirect(p.card||p.phone,{"Referrer-Policy":"origin"});
+ }catch{await env.DB.prepare("UPDATE "+table+" SET status='PAGO_NO_INICIADO',updated_at=? WHERE id=? AND payment_reference=? AND status='PAGO_SOLICITADO'").bind(iso(),row.id,tx).run().catch(()=>{});return fail("Pago no iniciado","No se pudo abrir PayPhone TEST. Consulta a Supermuebles.",502);}
+}
+async function guestReturn(req,env,row,fetcher){
+ if(req.method!=="GET")return fail("Método no permitido","No se confirmó ningún pago.",405);
+ const u=new URL(req.url),tx=u.searchParams.get("clientTransactionId")||"",id=u.searchParams.get("id")||"";
+ if(!row||!row.payment_reference||!env.PAYPHONE_TOKEN)return fail("Pago no confirmado","No existe una compra de prueba válida en este navegador.");
+ if(u.searchParams.get("guestCancel")==="1"&&(!id||id==="0")){
+  const ref=u.searchParams.get("ref")||"",proof=u.searchParams.get("proof")||"";
+  if(ref!==row.payment_reference||(tx&&tx!==ref)||!eq(proof,await mac(env.PAYPHONE_TOKEN,"sm-guest-cancel-v1."+ref)))return fail("Pago no confirmado","La referencia no coincide.");
+  await env.DB.prepare("UPDATE "+table+" SET interrupted_at=COALESCE(interrupted_at,?),updated_at=? WHERE id=? AND status='PAGO_SOLICITADO' AND payment_reference=?").bind(iso(),iso(),row.id,ref).run();return redirect(GUEST);
+ }
+ if(tx!==row.payment_reference||!/^\d{1,15}$/.test(id)||Number(id)<=0||u.searchParams.getAll("id").length!==1||u.searchParams.getAll("clientTransactionId").length!==1)return fail("Pago no confirmado","La referencia no coincide.");
+ const provider=Number(id);
+ if(["PAGO_CONFIRMADO","PAGO_CANCELADO"].includes(row.status)&&row.provider_id===provider)return redirect(GUEST);
+ if(row.status!=="PAGO_SOLICITADO"||row.provider_id!==null)return fail("Confirmación pendiente","No repitas el pago. Consulta la compra.",409);
+ const lock=await env.DB.prepare("UPDATE "+table+" SET provider_id=?,updated_at=? WHERE id=? AND payment_reference=? AND status='PAGO_SOLICITADO' AND provider_id IS NULL").bind(provider,iso(),row.id,tx).run();
+ if(lock.meta?.changes!==1)return fail("Confirmación pendiente","No repitas el pago.",409);
+ try{
+  const out=await confirmTest(apiEnv(env),{id:tx,total:row.total_cents},{id:provider,clientTxId:tx},fetcher);
+  const status=out.status==="approved"?"PAGO_CONFIRMADO":"PAGO_CANCELADO";
+  const r=await env.DB.prepare("UPDATE "+table+" SET status=?,updated_at=? WHERE id=? AND payment_reference=? AND provider_id=? AND status='PAGO_SOLICITADO'").bind(status,iso(),row.id,tx,provider).run();
+  if(r.meta?.changes!==1)throw Error("Registro pendiente");
+  return redirect(GUEST);
+ }catch{return fail("Confirmación pendiente","No se pudo verificar o guardar el resultado. No repitas el pago.",502);}
+}
+export async function guestCheckout(req,env,getCatalog,fetcher=fetch){
+ const u=new URL(req.url),path=u.pathname.replace(/\/$/,""),isReturn=path===RETURN&&(u.searchParams.get("clientTransactionId")?.startsWith("GUEST")||u.searchParams.has("guestCancel"));
+ if(u.hostname!==HOST||![GUEST,ENTRY,ADMIN_GUEST].includes(path)&&!isReturn)return null;
+ if(path===ADMIN_GUEST)return adminGuest(req,env,getCatalog);
+ if(path===ENTRY)return req.method==="GET"?await entryPage():fail("Método no permitido","",405);
+ try{
+  let row=await byToken(env.DB,guestCookie(req));
+  if(isReturn)return await guestReturn(req,env,row,fetcher);
+  if(req.method==="GET")return row?viewGuest(row,row.status==="INVITADO"?await getCatalog():null):await entryPage();
+  if(req.method!=="POST")return fail("Método no permitido","No se inició ningún pago.",405);
+  if(req.headers.get("Origin")!==ORIGIN||Number(req.headers.get("Content-Length")||0)>8000)return fail("Solicitud no autorizada","No se inició ningún pago.",403);
+  if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"guest-test:"+(req.headers.get("CF-Connecting-IP")||"local")})).success)return fail("Espera un momento","Demasiadas solicitudes.",429);
+  const f=await req.formData(),action=f.get("action");
+  if(action==="enter"){const code=f.get("token");row=await byToken(env.DB,code);if(!row)return fail("Invitación inválida","El enlace expiró o fue revocado.",401);return redirect(GUEST,{"Set-Cookie":COOKIE+"="+code+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+Math.max(0,row.expires_at-now())});}
+  if(!row)return fail("Invitación requerida","Abre tu enlace privado de prueba.",401);
+  if(action==="request"){if(row.status!=="INVITADO")return redirect(GUEST);await createRequest(env.DB,row,f,await getCatalog(),await readSettings(env.DB));return redirect(GUEST);}
+  if(action==="pay")return await guestPay(req,env,row,f,fetcher);
+  return fail("Solicitud inválida","No se inició ningún pago.");
+ }catch{return fail("No se pudo completar la solicitud","Revisa la selección o consulta a Supermuebles. No repitas un pago iniciado.",400);}
+}
