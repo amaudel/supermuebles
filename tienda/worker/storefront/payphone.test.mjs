@@ -1,0 +1,14 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {prepareTest,confirmTest} from "./payphone.mjs";
+const env={PAYPHONE_MODE:"TEST",PAYPHONE_TOKEN:"ficticio",PAYPHONE_STORE_ID:"ficticio"};
+const tx={id:"TEST1234",base:100,tax:15,exempt:0,total:115};
+const received={id:1234,clientTxId:tx.id};
+const approved={transactionId:1234,clientTransactionId:tx.id,amount:115,currency:"USD",statusCode:3,transactionStatus:"Approved",email:"private",bin:"private"};
+const ok=x=>new Response(JSON.stringify(x),{status:200});
+test("Prepare sends cents to verified endpoint and does not expose token",async()=>{const k=await prepareTest(env,tx,async(url,opt)=>{assert.equal(url,"https://pay.payphonetodoesposible.com/api/button/Prepare");assert.equal(opt.headers.Authorization,"Bearer ficticio");const b=JSON.parse(opt.body);assert.equal(b.amount,115);assert.equal(b.storeId,"ficticio");assert.equal(b.responseUrl,"https://supermuebles-cuenca.andresdelgado1984.workers.dev/pago/resultado");return ok({paymentId:1,payWithCard:"https://pay.payphonetodoesposible.com/pago/1"})});assert.equal(k.card,"https://pay.payphonetodoesposible.com/pago/1");assert.equal(k.phone,null)});
+test("rejects production, invalid amount and tampered URLs",async()=>{const fail=()=>{throw new Error("Must not call")};await assert.rejects(prepareTest({...env,PAYPHONE_MODE:"LIVE"},tx,fail),/Prueba no configurada/);await assert.rejects(prepareTest(env,{...tx,total:116},fail),/Total inválido/);await assert.rejects(prepareTest(env,tx,async()=>ok({paymentId:1,payWithCard:"https://example.com/pago"})),/No existe/);});
+test("only server-verified confirmation may approve",async()=>{let r=await confirmTest(env,tx,received,async(url,opt)=>{assert.equal(url,"https://pay.payphonetodoesposible.com/api/button/V2/Confirm");assert.deepEqual(JSON.parse(opt.body),{id:1234,clientTxId:tx.id});return ok(approved);});assert.deepEqual(r,{status:"approved",amount:115,currency:"USD"});});
+test("cancelled response cannot approve",async()=>{assert.deepEqual(await confirmTest(env,tx,received,async()=>ok({...approved,statusCode:2,transactionStatus:"Canceled"})),{status:"cancelled"});});
+test("mismatched id, total, currency, status never approve",async()=>{for(const bad of [{transactionId:4},{clientTransactionId:"OTHER"},{amount:1},{currency:"EUR"},{statusCode:1}]) await assert.rejects(confirmTest(env,tx,received,async()=>ok({...approved,...bad})));await assert.rejects(confirmTest(env,tx,{...received,clientTxId:"OTHER"},async()=>{throw new Error("unexpected request")}));});
+test("no leak of remote data on failed request",async()=>{await assert.rejects(prepareTest(env,tx,async()=>new Response("sensitive",{status:401})),/HTTP 401/);});

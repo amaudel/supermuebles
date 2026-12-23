@@ -1,3 +1,4 @@
+import {payphoneProbe} from "./payphone-probe.mjs";
 export function withStorefront(original,{html,header,css,cart}) {
  const hostname="supermuebles-cuenca.andresdelgado1984.workers.dev",base="/pedido/prueba-milton";
  const catalogRoutes=new Set(["/catalogo","/salas","/comedores","/dormitorios"]);
@@ -7,6 +8,7 @@ export function withStorefront(original,{html,header,css,cart}) {
  const demoHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer"};
  const raw={html:true};
  return async function storefront(request,env,ctx){
+  const probe=await payphoneProbe(request,env);if(probe)return probe;
   const url=new URL(request.url);const path=url.pathname.replace(/\/$/,"")||"/";
   if(url.hostname!==hostname)return original.call(this,request,env,ctx);
   const get=request.method==="GET",head=request.method==="HEAD";
