@@ -1,0 +1,86 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {createHmac,createHash,randomBytes} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {catalogAdmin,loadCatalog,CATALOG_ADMIN,catalogReadiness,applyCatalogHTML} from "./payphone-catalog.mjs";
+import {readinessAdmin,readPolicy,readinessReport,READY_ADMIN,policySnapshot,policyHTML} from "./payphone-readiness.mjs";
+import {validateCustomer,sealCustomer,openCustomer,validateFixtureInputs} from "./payphone-customer.mjs";
+import {calculateCart,extractCatalog,enhanceCheckout} from "./payphone-cart.mjs";
+import {DEFAULT} from "./payphone-settings.mjs";
+const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
+const db={prepare(sql){const st=sqlite.prepare(sql);const ops=(...args)=>({async first(){return st.get(...args)||null},async run(){return {meta:st.run(...args)}},async all(){return{results:st.all(...args)}}});return {...ops(),bind:ops};}};
+const env={ADMIN_CODE:"test",DB:db},host="https://supermuebles-cuenca.andresdelgado1984.workers.dev",email="fake@example.invalid",exp=Math.floor(Date.now()/1000)+800,sig=createHmac("sha256","test").update("admin."+exp+"."+email).digest("hex"),admin="sm_admin="+exp+"."+Buffer.from(email).toString("base64url")+"."+sig;
+const html=readFileSync("checkout-original.html","utf8"),base=extractCatalog(html),get=async()=>base;
+const req=(path,body,cookie=admin,origin=host)=>new Request(host+path,{method:body?"POST":"GET",headers:{cookie,origin},...(body?{body:new URLSearchParams(body)}:{})});
+const edit={sku:"5-1",revision:"initial",name:"Sillas laterales edición TEST",price:"190",availability:"DISPONIBLE",stock:"2",sellable:"yes",verified:"yes",test:"yes"};
+test("catalog admin requires authorization and valid confirmed pricing/stock; never changes old orders",async()=>{
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,null,""),env,get)).status,401);
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,edit,admin,"https://evil.invalid"),env,get)).status,403);
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,{...edit,stock:"0"}),env,get)).status,400);
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,edit),env,get)).status,303);
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,edit),env,get)).status,409);
+ const c=await loadCatalog(db,base);assert.equal(c[5].items[1].price,190);assert.equal(c[5].items[1].stock,2);assert.equal(c[5].items[1].verified,true);assert.equal(base[5].items[1].price,180);
+ assert.equal(calculateCart(c,{mode:"retiro",purchaseType:"piezas",items:[["5-1",2]],total:38000}).total,38000);
+ assert.throws(()=>calculateCart(c,{mode:"retiro",purchaseType:"piezas",items:[["5-1",3]],total:57000}));
+ assert.throws(()=>calculateCart(c,{mode:"retiro",purchaseType:"piezas",items:[["5-1",1]],total:18000}));
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+ const readiness=catalogReadiness(c);assert.equal(readiness.verified,1);
+});
+test("disabled catalog item cannot be bought; dynamic checkout has valid scripts and hashes",async()=>{
+ let c=await loadCatalog(db,base);const current=c[5].items[1].revision;
+ const disabled={...edit,revision:current,availability:"AGOTADO",sellable:"no",stock:"","name":"Silla $& </script> TEST"};
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,disabled),env,get)).status,303);
+ c=await loadCatalog(db,base);assert.equal(c[5].items[1].sellable,false);assert.throws(()=>calculateCart(c,{mode:"retiro",purchaseType:"piezas",items:[["5-1",1]],total:19000}));
+ const out=await applyCatalogHTML(html,c),script=out.match(/<script>([\s\S]*?)<\/script>/)[1];assert.doesNotThrow(()=>new Function(script));assert.ok(!script.includes("</script>"));assert.ok(out.includes("sha256-"+createHash("sha256").update(script).digest("base64")));
+ const checkout=await enhanceCheckout(out,DEFAULT),script2=checkout.match(/<script>([\s\S]*?)<\/script>/)[1];assert.doesNotThrow(()=>new Function(script2));assert.ok(checkout.includes("sha256-"+createHash("sha256").update(script2).digest("base64")));
+});
+test("commercial checklist saves drafts, enforces completeness and does not activate sales",async()=>{
+ assert.equal((await readinessAdmin(req(READY_ADMIN,null,""),env,get)).status,401);
+ assert.equal((await readinessAdmin(req(READY_ADMIN,{revision:"initial",draft:"yes",delivery:"",additional:"",warranty:"",returns:"",billing:"",privacy:"",support:"",commercialConfirmed:"yes"}),env,get)).status,400);
+ const f={revision:"initial",draft:"yes",delivery:"Envío gratis en compras online; plazos pendientes de confirmar.",additional:"",warranty:"",returns:"",billing:"",privacy:"",support:""};assert.equal((await readinessAdmin(req(READY_ADMIN,f),env,get)).status,303);
+ const p=await readPolicy(db);assert.match(p.delivery,/Envío gratis/);assert.equal(p.commercialConfirmed,false);assert.equal(readinessReport(await loadCatalog(db,base),DEFAULT,p,env).ready,false);
+ const snapshot=policySnapshot(p);assert.match(policyHTML(snapshot),/no condiciones vigentes/);
+ const markup=await (await readinessAdmin(req(READY_ADMIN),env,get)).text();assert.match(markup,/Salida bloqueada/);assert.doesNotMatch(markup,/Activar producción<\/button>/);
+});
+test("real customer data validator, authenticated encryption, wrong order and TEST disallowed",async()=>{
+ const sample={name:"Cliente Ficticio",email:"ejemplo@example.invalid",phone:"+12025550100",city:"guayaquil",address:"Dirección Ficticia TEST 123",reference:"Referencia ficticia"};
+ const v=validateCustomer(sample,"envio");assert.equal(v.address,sample.address);
+ assert.throws(()=>validateCustomer({...sample,email:"invalid"},"envio"));assert.throws(()=>validateCustomer({...sample,address:""},"envio"));
+ assert.throws(()=>validateFixtureInputs(new URLSearchParams({customer_name:"Otro nombre"}),"demo1"));
+ const live={COMMERCE_MODE:"PRODUCTION",PRODUCTION_APPROVED:"yes",CUSTOMER_DATA_KEY:randomBytes(32).toString("base64url")};
+ await assert.rejects(sealCustomer(env,"ORDER-TEST-12345",sample,"envio"),/Producción no habilitada/);
+ const blob=await sealCustomer(live,"ORDER-TEST-12345",sample,"envio");assert.doesNotMatch(blob,/ejemplo|Dirección/);
+ await assert.rejects(openCustomer(live,"ORDER-TEST-12345",blob),/Acceso no autorizado/);
+ assert.deepEqual(await openCustomer(live,"ORDER-TEST-12345",blob,{authorized:true}),v);
+ await assert.rejects(openCustomer(live,"ORDER-TEST-54321",blob,{authorized:true}));
+ const other={...live,CUSTOMER_DATA_KEY:randomBytes(32).toString("base64url")};await assert.rejects(openCustomer(other,"ORDER-TEST-12345",blob,{authorized:true}));
+});
+test("customer form preview uses actual field shapes, rejects nonfixture data and stores nothing",async()=>{
+ const {previewCustomer,PREVIEW_ADMIN}=await import("./payphone-production-preview.mjs");
+ assert.equal((await previewCustomer(req(PREVIEW_ADMIN,null,""),env)).status,401);
+ const view=await previewCustomer(req(PREVIEW_ADMIN),env);assert.match(await view.text(),/Nombre y apellido/);
+ const f={test:"yes",name:"Cliente de prueba 01",email:"cliente01@example.invalid",phone:"+12025550100",city:"guayaquil",address:"Dirección ficticia TEST 100",reference:"Referencia ficticia"};
+ assert.equal((await previewCustomer(req(PREVIEW_ADMIN,{...f,name:"Otro comprador"}),env)).status,400);
+ assert.equal((await previewCustomer(req(PREVIEW_ADMIN,f),env)).status,200);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+});
+test("reset only the exact TEST catalog override and restore the reference",async()=>{
+ const c=await loadCatalog(db,base),rev=c[5].items[1].revision;assert.notEqual(rev,"initial");
+ const f={action:"reset",sku:"5-1",revision:"stale",test:"yes"};assert.equal((await catalogAdmin(req(CATALOG_ADMIN,f),env,get)).status,409);
+ assert.equal((await catalogAdmin(req(CATALOG_ADMIN,{...f,revision:rev}),env,get)).status,303);
+ const restored=await loadCatalog(db,base);assert.equal(restored[5].items[1].price,180);assert.equal(restored[5].items[1].revision,"initial");assert.equal(restored[5].items[1].verified,false);
+});
+test("production order candidate isolated and blocked on dev; only writes encrypted PII to a separate DB",async()=>{
+ const {LIVE_ORDER_SQL,prepareLiveCandidate}=await import("./payphone-live-order-candidate.mjs");
+ const production=new DatabaseSync(":memory:");production.exec(LIVE_ORDER_SQL);
+ const liveDB={prepare(sql){const st=production.prepare(sql);return {bind(...args){return {async run(){return {meta:st.run(...args)}}}}}}};
+ const live={COMMERCE_MODE:"PRODUCTION",PRODUCTION_APPROVED:"yes",COMMERCE_HOST:"supermuebles.example.invalid",LIVE_DB:liveDB,LIVE_DB_ID:"candidate-only",DB:db,CUSTOMER_DATA_KEY:randomBytes(32).toString("base64url"),PAYPHONE_LIVE_TOKEN:"fake-only",PAYPHONE_LIVE_STORE_ID:"fake-only"};
+ const c=structuredClone(base);c[5].items[1]={...c[5].items[1],verified:true,sellable:true,availability:"BAJO_PEDIDO"};
+ const p={host:"supermuebles.example.invalid",requestKey:"abceeeee-1234-4abc-8abc-012345678902",items:[["5-1",1]],customer:{name:"Cliente Ficticio",email:"ejemplo@example.invalid",phone:"+12025550100",city:"guayaquil",address:"Dirección de prueba"},delivery:{mode:"envio",city:"guayaquil",service:"puerta"},catalog:c,settings:{...DEFAULT,freeShipping:true,revision:"demo"},policy:{revision:"demo",commercialConfirmed:true,privacyConfirmed:true},acceptedRevision:"demo"};
+ await assert.rejects(prepareLiveCandidate(env,p),/bloqueada/);await assert.rejects(prepareLiveCandidate(live,{...p,host:"supermuebles-cuenca.andresdelgado1984.workers.dev"}),/bloqueada/);
+ await assert.rejects(prepareLiveCandidate({...live,LIVE_DB:db},p),/bloqueada/);
+ const r=await prepareLiveCandidate(live,p);assert.equal(r.total,18000);assert.equal(r.status,"PENDING_VERIFICATION");
+ const row=production.prepare("SELECT * FROM orders_online_live_candidate").get();assert.doesNotMatch(row.customer_encrypted,/ejemplo|Dirección|Cliente/);assert.equal(row.shipping_cents,0);assert.equal(row.provider_reference,null);
+ await assert.rejects(prepareLiveCandidate(live,p),/ya registrada/);assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+});
