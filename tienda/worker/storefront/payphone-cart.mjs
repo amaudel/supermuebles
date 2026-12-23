@@ -1,3 +1,4 @@
+import {DEFAULT,configuredDelivery,checkConfiguredQuote,taxSplit,readSettings} from "./payphone-settings.mjs";
 import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,noteTestInterruption,readApprovedQuote,ORDERS} from "./payphone-test-orders.mjs";
 import {prepareTest,confirmTest} from "./payphone.mjs";
 import {isAdmin,mac,eq,page} from "./payphone-probe.mjs";
@@ -12,7 +13,8 @@ export function extractCatalog(html){
  if(!Array.isArray(result)||!result.length||result.length>100)throw Error("Catálogo de prueba inválido");
  return result;
 }
-export function calculateCart(catalog,payload){
+export function calculateCart(catalog,payload,settings=DEFAULT){
+ if(settings.revision!=="initial"&&payload?.revision!==settings.revision)throw Error("Actualiza el checkout: cambiaron las condiciones.");
  if(!payload||payload.mode!=="retiro"||payload.purchaseType!=="piezas")throw Error("PayPhone TEST está disponible para retiro en Turi. Envíos o juegos deben cotizarse.");
  if(!Array.isArray(payload.items)||!payload.items.length||payload.items.length>30)throw Error("Carrito vacío o inválido");
  const seen=new Set();let total=0;
@@ -26,17 +28,16 @@ export function calculateCart(catalog,payload){
  }
  if(!Number.isSafeInteger(total)||total<=0||total>1000000)throw Error("El total supera el límite de prueba");
  if(payload.total!==total)throw Error("El importe no coincide. Revisa el carrito.");
- const base=Math.round(total*100/115),tax=total-base;
- return {total,base,tax,exempt:0};
+ return {total,...taxSplit(total,settings)};
 }
-export function calculateQuote(catalog,payload){
+export function calculateQuote(catalog,payload,settings=DEFAULT){
  if(!payload||payload.mode!=="envio"||!["cuenca","quito","guayaquil","otro"].includes(payload.city))throw Error("Destino de envío inválido");
- const cart=calculateCart(catalog,{...payload,mode:"retiro",total:payload.merchandise});
+ const cart=calculateCart(catalog,{...payload,mode:"retiro",total:payload.merchandise},settings);
+ if(settings.revision!=="initial"||payload.revision!==undefined)checkConfiguredQuote(payload,settings);
  for(const v of [payload.shipping,payload.services])if(!Number.isSafeInteger(v)||v<0||v>1000000)throw Error("Importe de entrega inválido");
  const total=cart.total+payload.shipping+payload.services;
  if(!Number.isSafeInteger(total)||total>1000000||payload.total!==total)throw Error("El total de la cotización no coincide");
- const base=Math.round(total*100/115);
- return {mode:"envio",city:payload.city,merchandise:cart.total,shipping:payload.shipping,services:payload.services,total,base,tax:total-base,exempt:0};
+ return {mode:"envio",city:payload.city,merchandise:cart.total,shipping:payload.shipping,services:payload.services,total,...taxSplit(total,settings)};
 }
 const cookie=req=>(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="))?.slice(COOKIE.length+1)||"";
 async function sign(env,fields){const raw=fields.join(".");return raw+"."+await mac(env.PAYPHONE_TOKEN,"sm-cart-test-v1."+raw);}
@@ -72,7 +73,7 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
     price={total:approvedQuote.total_cents,base:approvedQuote.base_cents,tax:approvedQuote.tax_cents,exempt:0};
    }else{
     const raw=form.get("cart");if(typeof raw!=="string"||raw.length>6000)throw Error("Carrito inválido.");
-    payload=JSON.parse(raw);catalog=await getCatalog();price=calculateCart(catalog,payload);
+    payload=JSON.parse(raw);catalog=await getCatalog();price=calculateCart(catalog,payload,await readSettings(env.DB));
    }
   }catch(e){const message=e instanceof SyntaxError?"Datos de carrito inválidos.":e.message;return failure("No se inició el pago",escape(message));}
   if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"payphone-cart:"+(request.headers.get("CF-Connecting-IP")||"local")})).success)return failure("Espera un momento","Demasiados intentos de prueba.",429);
@@ -83,7 +84,7 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
    id="CART"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
    await claimTestPayment(env.DB,order,id);claimed=true;
    const cancelProof=await mac(env.PAYPHONE_TOKEN,"sm-cart-cancel-v1."+id);
-   const result=await prepareTest(apiEnv(env),{...price,id,cancelProof},fetcher);
+   const result=await prepareTest(apiEnv(env),{...price,...(price.tax===0?{base:0,exempt:price.total}:{}),id,cancelProof},fetcher);
    const val=await sign(env,[String(now()+TTL),id,String(price.total),"pending","0","none"]);
    return new Response(null,{status:303,headers:{"Location":result.card||result.phone,"Set-Cookie":setCookie(val),"Cache-Control":"no-store","Referrer-Policy":"origin"}});
   }catch(e){if(claimed)await markTestFailure(env.DB,order.id,id).catch(()=>{});const safe=/^PayPhone rechazó la solicitud \(HTTP [1-5]\d{2}( · código \d{1,6})?\)$/.test(e?.message||"")?e.message:"No se pudo iniciar la conexión con PayPhone.";return failure("PayPhone no inició el pago",safe,502);}
@@ -141,10 +142,19 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
   return out;
  }
 }
-export async function enhanceCheckout(html){
+export async function enhanceCheckout(html,settings=DEFAULT){
  const oldScript=html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
  if(!oldScript)throw Error("Script de checkout no encontrado");
  let script=oldScript;
+ const safe=JSON.stringify(settings).replace(/</g,"\\u003c");
+ script="const SERVER_SETTINGS="+safe+";const configuredDelivery="+configuredDelivery.toString()+";\n"+script;
+ script=script.replace("const draftDelivery=()=>SM_DELIVERY.quote({","const draftDelivery=()=>configuredDelivery({").replace('zones:[1,2,3].map(n=>({max:field("r"+n+"-max"),fee:field("r"+n+"-fee")}))\n});','zones:SERVER_SETTINGS.zones\n},SERVER_SETTINGS);');
+ script=script.replace('$("rate-panel").hidden=!local;','$("rate-panel").hidden=true;');
+ script=script.replace('const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds)]);','const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds),SERVER_SETTINGS.revision]);');
+ script=script.replace('"quote-production":"8","quote-transit":"3"','"quote-production":String(SERVER_SETTINGS.production),"quote-transit":String(SERVER_SETTINGS.transit)');
+ script=script.replace('$("delivery-result").textContent=noCity?', '$("delivery-result").title=SERVER_SETTINGS.terms; $("delivery-result").textContent=noCity?');
+ script=script.replace('d.label+" · "+money(d.cents):d.reason;', 'd.label+" · "+money(d.cents)+(SERVER_SETTINGS.terms? " · "+SERVER_SETTINGS.terms:""):d.reason;');
+ 
  const anchor='$("sim-amount").textContent=d.available?"Total de la simulación: "+money(subtotal+d.cents+services):"Sin total aprobado.";';
  if(!script.includes(anchor))throw Error("Interfaz del checkout cambió");
  script=script.replace(anchor,anchor+[
@@ -157,10 +167,10 @@ export async function enhanceCheckout(html){
   '$("pp-note").textContent=ppEligible?"Conexión de prueba con PayPhone; solo para administradores. Verifica que el formulario indique TEST.":quoteEligible?"El administrador debe registrar y aprobar los importes de envío TEST antes de pagar. Los valores son ejemplos, no tarifas reales.":"La selección requiere una cotización de producto o variante. No se cobra.";',
   'let ppKey=readLocal("supermuebles:prueba-milton:order-key:v1");',
   'if(ppEligible&&ppKey?.context!==context()){ppKey={context:context(),key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:order-key:v1",ppKey);}',
-  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal,orderKey:ppKey?.key}):"";',
+  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",revision:SERVER_SETTINGS.revision,total:subtotal,orderKey:ppKey?.key}):"";',
   'let qKey=readLocal("supermuebles:prueba-milton:quote-key:v1");const qContext=context()+JSON.stringify([subtotal,d.cents,services]);',
   'if(quoteEligible&&qKey?.context!==qContext){qKey={context:qContext,key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:quote-key:v1",qKey);}',
-  '$("pp-quote-cart").value=quoteEligible?JSON.stringify({items:[...order],mode:"envio",purchaseType:"piezas",city:field("delivery-city"),merchandise:subtotal,shipping:d.cents,services,total:subtotal+d.cents+services,orderKey:qKey?.key}):"";'
+  '$("pp-quote-cart").value=quoteEligible?JSON.stringify({items:[...order],mode:"envio",purchaseType:"piezas",city:field("delivery-city"),revision:SERVER_SETTINGS.revision,delivery:{custom:customCart(),service:field("delivery-service"),special:$("special-delivery").checked||field("access")!=="planta",lat:field("local-lat"),lon:field("local-lon")},merchandise:subtotal,shipping:d.cents,services,total:subtotal+d.cents+services,orderKey:qKey?.key}):"";'
 
  ].join("\n"));
  script=script.replace('restoreFields(deliveryIds,readLocal(checkoutStorage));\n syncCheckout(false);','restoreFields(deliveryIds,readLocal(checkoutStorage));\n if(new URL(location.href).searchParams.get("nuevaPrueba")==="1"){writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);writeLocal("supermuebles:prueba-milton:quote-key:v1",null);history.replaceState(null,"",location.pathname);}syncCheckout(false);');
