@@ -1,4 +1,4 @@
-import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,noteTestInterruption,ORDERS} from "./payphone-test-orders.mjs";
+import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,noteTestInterruption,readApprovedQuote,ORDERS} from "./payphone-test-orders.mjs";
 import {prepareTest,confirmTest} from "./payphone.mjs";
 import {isAdmin,mac,eq,page} from "./payphone-probe.mjs";
 export const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev";
@@ -29,6 +29,15 @@ export function calculateCart(catalog,payload){
  const base=Math.round(total*100/115),tax=total-base;
  return {total,base,tax,exempt:0};
 }
+export function calculateQuote(catalog,payload){
+ if(!payload||payload.mode!=="envio"||!["cuenca","quito","guayaquil","otro"].includes(payload.city))throw Error("Destino de envío inválido");
+ const cart=calculateCart(catalog,{...payload,mode:"retiro",total:payload.merchandise});
+ for(const v of [payload.shipping,payload.services])if(!Number.isSafeInteger(v)||v<0||v>1000000)throw Error("Importe de entrega inválido");
+ const total=cart.total+payload.shipping+payload.services;
+ if(!Number.isSafeInteger(total)||total>1000000||payload.total!==total)throw Error("El total de la cotización no coincide");
+ const base=Math.round(total*100/115);
+ return {mode:"envio",city:payload.city,merchandise:cart.total,shipping:payload.shipping,services:payload.services,total,base,tax:total-base,exempt:0};
+}
 const cookie=req=>(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="))?.slice(COOKIE.length+1)||"";
 async function sign(env,fields){const raw=fields.join(".");return raw+"."+await mac(env.PAYPHONE_TOKEN,"sm-cart-test-v1."+raw);}
 async function verify(env,req){
@@ -52,18 +61,25 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
   if(request.method!=="POST")return failure("Método no permitido","Vuelve al carrito y selecciona PayPhone TEST.",405);
   if(request.headers.get("Origin")!==ORIGIN||Number(request.headers.get("Content-Length")||0)>8000)return failure("Solicitud no autorizada","No se inició una transacción.",403);
   if(!env.PAYPHONE_TOKEN||!env.PAYPHONE_STORE_ID)return failure("Credenciales pendientes","Falta la configuración de prueba.",503);
-  let form,payload,price,catalog;
+  let form,payload,price,catalog,approvedQuote;
   try{
    form=await request.formData();
    if(form.get("test")!=="yes")throw Error("Confirma que PayPhone está en PRUEBA.");
-   const raw=form.get("cart");if(typeof raw!=="string"||raw.length>6000)throw Error("Carrito inválido.");
-   payload=JSON.parse(raw);catalog=await getCatalog();price=calculateCart(catalog,payload);
+   if(form.has("orderId")){
+    if(form.has("cart"))throw Error("No se admite modificar una cotización registrada");
+    approvedQuote=await readApprovedQuote(env.DB,form.get("orderId"));
+    if(!approvedQuote||approvedQuote.status!=="REGISTRADO"||approvedQuote.payment_reference)throw Error("Cotización inexistente o con pago ya solicitado");
+    price={total:approvedQuote.total_cents,base:approvedQuote.base_cents,tax:approvedQuote.tax_cents,exempt:0};
+   }else{
+    const raw=form.get("cart");if(typeof raw!=="string"||raw.length>6000)throw Error("Carrito inválido.");
+    payload=JSON.parse(raw);catalog=await getCatalog();price=calculateCart(catalog,payload);
+   }
   }catch(e){const message=e instanceof SyntaxError?"Datos de carrito inválidos.":e.message;return failure("No se inició el pago",escape(message));}
   if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"payphone-cart:"+(request.headers.get("CF-Connecting-IP")||"local")})).success)return failure("Espera un momento","Demasiados intentos de prueba.",429);
   if((await verify(env,request))?.phase==="pending")return failure("Prueba en curso","Ya existe un intento pendiente en este navegador. Regresa a PayPhone o espera su vencimiento antes de reintentar.",409);
   let order,id,claimed=false;
   try{
-   order=await registerTestOrder(env.DB,catalog,payload,price);
+   order=approvedQuote||await registerTestOrder(env.DB,catalog,payload,price);
    id="CART"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
    await claimTestPayment(env.DB,order,id);claimed=true;
    const cancelProof=await mac(env.PAYPHONE_TOKEN,"sm-cart-cancel-v1."+id);
@@ -135,20 +151,26 @@ export async function enhanceCheckout(html){
   '',
   'const ppEligible=Boolean(d.available&&!quotePath&&field("delivery-mode")==="retiro"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed||i.id==="4-1"));',
   '$("pp-form").hidden=!ppEligible;',
-  '$("approve").hidden=ppEligible;',
-  '$("pp-note").textContent=ppEligible?"Conexión de prueba con PayPhone; solo para administradores. Verifica que el formulario indique TEST.":"El envío, los juegos y las variantes pendientes siguen en el simulador hasta validar la cotización.";',
+  'const quoteEligible=Boolean(d.available&&field("delivery-mode")==="envio"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed||i.id==="4-1")&&subtotal===provisional);',
+  '$("pp-quote-form").hidden=!quoteEligible;',
+  '$("approve").hidden=ppEligible||quoteEligible;', 
+  '$("pp-note").textContent=ppEligible?"Conexión de prueba con PayPhone; solo para administradores. Verifica que el formulario indique TEST.":quoteEligible?"El administrador debe registrar y aprobar los importes de envío TEST antes de pagar. Los valores son ejemplos, no tarifas reales.":"La selección requiere una cotización de producto o variante. No se cobra.";',
   'let ppKey=readLocal("supermuebles:prueba-milton:order-key:v1");',
   'if(ppEligible&&ppKey?.context!==context()){ppKey={context:context(),key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:order-key:v1",ppKey);}',
-  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal,orderKey:ppKey?.key}):"";' 
+  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal,orderKey:ppKey?.key}):"";',
+  'let qKey=readLocal("supermuebles:prueba-milton:quote-key:v1");const qContext=context()+JSON.stringify([subtotal,d.cents,services]);',
+  'if(quoteEligible&&qKey?.context!==qContext){qKey={context:qContext,key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:quote-key:v1",qKey);}',
+  '$("pp-quote-cart").value=quoteEligible?JSON.stringify({items:[...order],mode:"envio",purchaseType:"piezas",city:field("delivery-city"),merchandise:subtotal,shipping:d.cents,services,total:subtotal+d.cents+services,orderKey:qKey?.key}):"";'
+
  ].join("\n"));
- script=script.replace('restoreFields(deliveryIds,readLocal(checkoutStorage));\n syncCheckout(false);','restoreFields(deliveryIds,readLocal(checkoutStorage));\n if(new URL(location.href).searchParams.get("nuevaPrueba")==="1"){writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);history.replaceState(null,"",location.pathname);}syncCheckout(false);');
+ script=script.replace('restoreFields(deliveryIds,readLocal(checkoutStorage));\n syncCheckout(false);','restoreFields(deliveryIds,readLocal(checkoutStorage));\n if(new URL(location.href).searchParams.get("nuevaPrueba")==="1"){writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);writeLocal("supermuebles:prueba-milton:quote-key:v1",null);history.replaceState(null,"",location.pathname);}syncCheckout(false);');
  const eventAnchor='$("approve").addEventListener("click",()=>{';
  if(!script.includes(eventAnchor))throw Error("Control de pago no encontrado");
- script=script.replace('writeLocal(resultStorage,null);clearOrder();go("catalogo");','writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);clearOrder();go("catalogo");');
- script=script.replace(eventAnchor,'$("pp-form").addEventListener("submit",event=>{if(refreshCart()||!order||$("pp-form").hidden){event.preventDefault();say("Revisa el carrito actualizado antes de pagar.");return;}if(!$("pp-test").checked){event.preventDefault();return;}$("pp-submit").disabled=true;});\n'+eventAnchor);
+ script=script.replace('writeLocal(resultStorage,null);clearOrder();go("catalogo");','writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);writeLocal("supermuebles:prueba-milton:quote-key:v1",null);clearOrder();go("catalogo");');
+ script=script.replace(eventAnchor,'$("pp-form").addEventListener("submit",event=>{if(refreshCart()||!order||$("pp-form").hidden){event.preventDefault();say("Revisa el carrito actualizado antes de pagar.");return;}if(!$("pp-test").checked){event.preventDefault();return;}$("pp-submit").disabled=true;});$("pp-quote-form").addEventListener("submit",event=>{if(refreshCart()||!order||$("pp-quote-form").hidden||!$("pp-quote-test").checked){event.preventDefault();return;}$("pp-quote-submit").disabled=true;});\n'+eventAnchor);
  const originalDialog='<p class="muted">Importe de prueba. No se pide tarjeta ni se realiza ningún cargo.</p><div class="actions"><button id="approve" class="primary">Simular pago</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
  if(!html.includes(originalDialog))throw Error("Diálogo de pago cambió");
- const newDialog='<p id="pp-note" class="muted">Importe de prueba. No se realiza ningún cargo real.</p><form id="pp-form" method="post" action="'+START+'" hidden><input id="pp-cart" type="hidden" name="cart"><label class="delivery-check"><input id="pp-test" required type="checkbox" name="test" value="yes"> Confirmo que PayPhone permanece en modo Prueba.</label><button id="pp-submit" type="submit" class="primary full">Registrar e ir a PayPhone TEST</button><button type="submit" formaction="'+ORDERS+'" class="plain full">Registrar pedido TEST sin pagar</button><p class="note">Solo administradores. <a href="/admin/">Entrar al panel</a> si es necesario.</p></form><div class="actions"><button id="approve" class="primary">Simular localmente (sin PayPhone)</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
+ const newDialog='<p id="pp-note" class="muted">Importe de prueba. No se realiza ningún cargo real.</p><form id="pp-form" method="post" action="'+START+'" hidden><input id="pp-cart" type="hidden" name="cart"><label class="delivery-check"><input id="pp-test" required type="checkbox" name="test" value="yes"> Confirmo que PayPhone permanece en modo Prueba.</label><button id="pp-submit" type="submit" class="primary full">Registrar e ir a PayPhone TEST</button><button type="submit" formaction="'+ORDERS+'" class="plain full">Registrar pedido TEST sin pagar</button><p class="note">Solo administradores. <a href="/admin/">Entrar al panel</a> si es necesario.</p></form><form id="pp-quote-form" method="post" action="'+ORDERS+'" hidden><input id="pp-quote-cart" type="hidden" name="cart"><input type="hidden" name="quote" value="yes"><label class="delivery-check"><input id="pp-quote-test" required type="checkbox" name="test" value="yes"> Apruebo estos importes de cotización en TEST (solo administrador).</label><button id="pp-quote-submit" type="submit" class="primary full">Emitir cotización TEST</button><p class="note">Los importes de envío y servicios no son tarifas reales. El pago usará el total guardado en el servidor.</p></form><div class="actions"><button id="approve" class="primary">Simular localmente (sin PayPhone)</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(script));const digest=btoa(String.fromCharCode(...new Uint8Array(hash)));
  return html.replace(originalDialog,newDialog).replace(/script-src 'sha256-[^']+'/,"script-src 'sha256-"+digest+"'").replace("form-action 'none'","form-action 'self' https://pay.payphonetodoesposible.com").replace("No guarda pedidos ni procesa pagos. No ingreses datos personales.","Guarda únicamente pedidos TEST y no realiza cargos reales. Solo administradores.").replace("<script>"+oldScript+"</script>","<script>"+script+"</script>");
 }
