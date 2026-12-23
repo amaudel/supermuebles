@@ -1,4 +1,4 @@
-import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,ORDERS} from "./payphone-test-orders.mjs";
+import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,noteTestInterruption,ORDERS} from "./payphone-test-orders.mjs";
 import {prepareTest,confirmTest} from "./payphone.mjs";
 import {isAdmin,mac,eq,page} from "./payphone-probe.mjs";
 export const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev";
@@ -46,7 +46,7 @@ const apiEnv=env=>({PAYPHONE_MODE:"TEST",PAYPHONE_TOKEN:env.PAYPHONE_TOKEN,PAYPH
 export async function cartTest(request,env,getCatalog,fetcher=fetch){
  const u=new URL(request.url),path=u.pathname.replace(/\/$/,""),tx=u.searchParams.get("clientTransactionId")||"";
  if(u.hostname!==HOST)return null;
- if(path!==START&&!(path===RETURN&&tx.startsWith("CART")))return null;
+ if(path!==START&&!(path===RETURN&&(tx.startsWith("CART")||u.searchParams.get("cancelCart")==="1")))return null;
  if(path===START){
   if(!await isAdmin(request,env))return page("Acceso reservado",'<p>La conexión TEST requiere un usuario del panel de Supermuebles.</p><a class="btn" href="/admin/">Entrar al panel</a>'+link,401);
   if(request.method!=="POST")return failure("Método no permitido","Vuelve al carrito y selecciona PayPhone TEST.",405);
@@ -66,13 +66,26 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
    order=await registerTestOrder(env.DB,catalog,payload,price);
    id="CART"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
    await claimTestPayment(env.DB,order,id);claimed=true;
-   const result=await prepareTest(apiEnv(env),{...price,id},fetcher);
+   const cancelProof=await mac(env.PAYPHONE_TOKEN,"sm-cart-cancel-v1."+id);
+   const result=await prepareTest(apiEnv(env),{...price,id,cancelProof},fetcher);
    const val=await sign(env,[String(now()+TTL),id,String(price.total),"pending","0","none"]);
    return new Response(null,{status:303,headers:{"Location":result.card||result.phone,"Set-Cookie":setCookie(val),"Cache-Control":"no-store","Referrer-Policy":"origin"}});
   }catch(e){if(claimed)await markTestFailure(env.DB,order.id,id).catch(()=>{});const safe=/^PayPhone rechazó la solicitud \(HTTP [1-5]\d{2}( · código \d{1,6})?\)$/.test(e?.message||"")?e.message:"No se pudo iniciar la conexión con PayPhone.";return failure("PayPhone no inició el pago",safe,502);}
  }
  if(request.method!=="GET")return failure("Método no permitido","No se confirmó ningún pago.",405);
  const state=await verify(env,request),id=u.searchParams.get("id")||"";
+ if(u.searchParams.get("cancelCart")==="1"&&(!id||id==="0")){
+  const ref=u.searchParams.get("ref")||"",proof=u.searchParams.get("proof")||"";
+  if(!state||state.tx!==ref||(tx&&tx!==ref)||u.searchParams.getAll("id").length>1||u.searchParams.getAll("clientTransactionId").length>1||u.searchParams.getAll("ref").length!==1||u.searchParams.getAll("proof").length!==1||!eq(proof,await mac(env.PAYPHONE_TOKEN,"sm-cart-cancel-v1."+ref)))return failure("Pago no confirmado","No existe una salida de prueba válida en este navegador.");
+  try{
+   const row=await noteTestInterruption(env.DB,ref,state.amount);
+   if(!row||row.total_cents!==state.amount)return failure("Pago no confirmado","La referencia no coincide con un pedido.");
+   if(row.status==="PAGO_CONFIRMADO"||row.status==="PAGO_CANCELADO")return page("Pedido TEST ya verificado","<p>Este pedido ya tiene un resultado definitivo. No se modificó su estado.</p><p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a></p>"+link);
+   const out=page("Saliste de PayPhone sin confirmar el pago","<p>Registramos la salida de la pasarela para el pedido <strong>"+escape(row.id)+"</strong>. No se ha marcado como pagado ni como cancelado por PayPhone, porque no recibimos una confirmación.</p><p>En modo TEST puedes iniciar otra prueba, manteniendo la anterior en el historial.</p><p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a></p><p><a href=\""+CHECKOUT+"?nuevaPrueba=1\">Iniciar otra prueba con el carrito</a></p>");
+   out.headers.append("Set-Cookie",setCookie(await sign(env,[state.exp,state.tx,String(state.amount),"interrupted","0","none"])));
+   return out;
+  }catch{return failure("Salida sin confirmar","No se pudo registrar la salida. El pedido no se marcó como pagado.",502);}
+ }
  if(!state||state.tx!==tx||!/^\d{1,15}$/.test(id)||Number(id)<=0||u.searchParams.getAll("id").length!==1||u.searchParams.getAll("clientTransactionId").length!==1)return failure("Pago no confirmado","No existe una prueba válida del carrito en este navegador.");
  const providerID=Number(id);
  const resultPage=(status,order)=>page(status==="approved"?"Pago de carrito TEST aprobado":"Pago de carrito TEST cancelado",'<p>'+(status==="approved"?"PayPhone verificó el importe del carrito de <strong>"+fmt(state.amount)+" USD</strong>, incluido el IVA.":"PayPhone confirmó la cancelación.")+'</p>'+(order?'<p><strong>Pedido '+escape(order.id)+'</strong> actualizado a '+(status==="approved"?"Pago confirmado":"Pago cancelado")+'.</p>':'<p>Prueba anterior, sin pedido TEST asociado.</p>')+'<p>No hubo cobro ni pedido real.</p><p><a class="btn" href="'+ORDERS+'">Ver pedidos TEST</a></p>'+link);
@@ -98,7 +111,7 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
  if(state.phase==="verified"&&state.id===id&&["approved","cancelled"].includes(state.status)){
   try{return await finishedResponse(state.status,await finishTestPayment(env.DB,state.tx,state.amount,providerID,state.status));}catch{return waitPage();}
  }
- if(state.phase!=="pending")return failure("Pago no confirmado","La referencia no coincide.");
+ if(!["pending","interrupted"].includes(state.phase))return failure("Pago no confirmado","La referencia no coincide.");
  try{
   if(!await beginTestConfirmation(env.DB,state.tx,state.amount,providerID))return waitPage();
  }catch{return waitPage();}
@@ -128,6 +141,7 @@ export async function enhanceCheckout(html){
   'if(ppEligible&&ppKey?.context!==context()){ppKey={context:context(),key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:order-key:v1",ppKey);}',
   '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal,orderKey:ppKey?.key}):"";' 
  ].join("\n"));
+ script=script.replace('restoreFields(deliveryIds,readLocal(checkoutStorage));\n syncCheckout(false);','restoreFields(deliveryIds,readLocal(checkoutStorage));\n if(new URL(location.href).searchParams.get("nuevaPrueba")==="1"){writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);history.replaceState(null,"",location.pathname);}syncCheckout(false);');
  const eventAnchor='$("approve").addEventListener("click",()=>{';
  if(!script.includes(eventAnchor))throw Error("Control de pago no encontrado");
  script=script.replace('writeLocal(resultStorage,null);clearOrder();go("catalogo");','writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);clearOrder();go("catalogo");');
