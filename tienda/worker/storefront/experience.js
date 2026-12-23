@@ -1,3 +1,4 @@
+import {cartTest,enhanceCheckout,extractCatalog} from "./payphone-cart.mjs";
 import {payphoneProbe} from "./payphone-probe.mjs";
 export function withStorefront(original,{html,header,css,cart}) {
  const hostname="supermuebles-cuenca.andresdelgado1984.workers.dev",base="/pedido/prueba-milton";
@@ -8,6 +9,7 @@ export function withStorefront(original,{html,header,css,cart}) {
  const demoHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer"};
  const raw={html:true};
  return async function storefront(request,env,ctx){
+  const cartResult=await cartTest(request,env,async()=>extractCatalog(html));if(cartResult)return cartResult;
   const probe=await payphoneProbe(request,env);if(probe)return probe;
   const url=new URL(request.url);const path=url.pathname.replace(/\/$/,"")||"/";
   if(url.hostname!==hostname)return original.call(this,request,env,ctx);
@@ -32,7 +34,9 @@ export function withStorefront(original,{html,header,css,cart}) {
    }
    const page=path===base?"catalogo":path.slice(base.length+1);
    if(!routes.has(page))return new Response(head?null:'<!doctype html><html lang="es"><meta charset="utf-8"><title>Ficha no encontrada</title><h1>Página de prueba no encontrada</h1><a href="/catalogo">Volver al catálogo</a></html>',{status:404,headers:demoHeaders});
-   return new Response(head?null:html.replace('data-page="catalogo"','data-page="'+page+'"'),{headers:demoHeaders});
+   const content=html.replace('data-page="catalogo"','data-page="'+page+'"');
+   if(page==="checkout"&&get)return new Response(await enhanceCheckout(content),{headers:{...demoHeaders,"Referrer-Policy":"same-origin"}});
+   return new Response(head?null:content,{headers:demoHeaders});
   }
   if(!publicRoutes.has(path)||(!get&&!head))return original.call(this,request,env,ctx);
   const req=new Request(request);
