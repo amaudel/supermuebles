@@ -1,3 +1,4 @@
+import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,ORDERS} from "./payphone-test-orders.mjs";
 import {prepareTest,confirmTest} from "./payphone.mjs";
 import {isAdmin,mac,eq,page} from "./payphone-probe.mjs";
 export const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev";
@@ -51,34 +52,65 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
   if(request.method!=="POST")return failure("Método no permitido","Vuelve al carrito y selecciona PayPhone TEST.",405);
   if(request.headers.get("Origin")!==ORIGIN||Number(request.headers.get("Content-Length")||0)>8000)return failure("Solicitud no autorizada","No se inició una transacción.",403);
   if(!env.PAYPHONE_TOKEN||!env.PAYPHONE_STORE_ID)return failure("Credenciales pendientes","Falta la configuración de prueba.",503);
-  let form,payload,price;
+  let form,payload,price,catalog;
   try{
    form=await request.formData();
    if(form.get("test")!=="yes")throw Error("Confirma que PayPhone está en PRUEBA.");
    const raw=form.get("cart");if(typeof raw!=="string"||raw.length>6000)throw Error("Carrito inválido.");
-   payload=JSON.parse(raw);price=calculateCart(await getCatalog(),payload);
+   payload=JSON.parse(raw);catalog=await getCatalog();price=calculateCart(catalog,payload);
   }catch(e){const message=e instanceof SyntaxError?"Datos de carrito inválidos.":e.message;return failure("No se inició el pago",escape(message));}
   if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"payphone-cart:"+(request.headers.get("CF-Connecting-IP")||"local")})).success)return failure("Espera un momento","Demasiados intentos de prueba.",429);
   if((await verify(env,request))?.phase==="pending")return failure("Prueba en curso","Ya existe un intento pendiente en este navegador. Regresa a PayPhone o espera su vencimiento antes de reintentar.",409);
+  let order,id,claimed=false;
   try{
-   const id="CART"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
+   order=await registerTestOrder(env.DB,catalog,payload,price);
+   id="CART"+crypto.randomUUID().replace(/-/g,"").slice(0,24);
+   await claimTestPayment(env.DB,order,id);claimed=true;
    const result=await prepareTest(apiEnv(env),{...price,id},fetcher);
    const val=await sign(env,[String(now()+TTL),id,String(price.total),"pending","0","none"]);
    return new Response(null,{status:303,headers:{"Location":result.card||result.phone,"Set-Cookie":setCookie(val),"Cache-Control":"no-store","Referrer-Policy":"origin"}});
-  }catch(e){const safe=/^PayPhone rechazó la solicitud \(HTTP [1-5]\d{2}( · código \d{1,6})?\)$/.test(e?.message||"")?e.message:"No se pudo iniciar la conexión con PayPhone.";return failure("PayPhone no inició el pago",safe,502);}
+  }catch(e){if(claimed)await markTestFailure(env.DB,order.id,id).catch(()=>{});const safe=/^PayPhone rechazó la solicitud \(HTTP [1-5]\d{2}( · código \d{1,6})?\)$/.test(e?.message||"")?e.message:"No se pudo iniciar la conexión con PayPhone.";return failure("PayPhone no inició el pago",safe,502);}
  }
  if(request.method!=="GET")return failure("Método no permitido","No se confirmó ningún pago.",405);
  const state=await verify(env,request),id=u.searchParams.get("id")||"";
  if(!state||state.tx!==tx||!/^\d{1,15}$/.test(id)||Number(id)<=0||u.searchParams.getAll("id").length!==1||u.searchParams.getAll("clientTransactionId").length!==1)return failure("Pago no confirmado","No existe una prueba válida del carrito en este navegador.");
- const resultPage=status=>page(status==="approved"?"Pago de carrito TEST aprobado":"Pago de carrito TEST cancelado",'<p>'+(status==="approved"?"PayPhone verificó el importe del carrito de <strong>"+fmt(state.amount)+" USD</strong>, incluido el IVA.":"PayPhone confirmó la cancelación.")+'</p><p>No se realizó un cobro real ni se creó un pedido. Conservamos el carrito para revisar la prueba.</p>'+link);
- if(state.phase==="finished"){if(state.id!==id||!["approved","cancelled"].includes(state.status))return failure("Pago no confirmado","La referencia no coincide.");return resultPage(state.status);}
+ const providerID=Number(id);
+ const resultPage=(status,order)=>page(status==="approved"?"Pago de carrito TEST aprobado":"Pago de carrito TEST cancelado",'<p>'+(status==="approved"?"PayPhone verificó el importe del carrito de <strong>"+fmt(state.amount)+" USD</strong>, incluido el IVA.":"PayPhone confirmó la cancelación.")+'</p>'+(order?'<p><strong>Pedido '+escape(order.id)+'</strong> actualizado a '+(status==="approved"?"Pago confirmado":"Pago cancelado")+'.</p>':'<p>Prueba anterior, sin pedido TEST asociado.</p>')+'<p>No hubo cobro ni pedido real.</p><p><a class="btn" href="'+ORDERS+'">Ver pedidos TEST</a></p>'+link);
+ const waitPage=()=>page("Confirmación pendiente","<p>No se pudo verificar y registrar de forma concluyente el resultado. No repitas el pago. Consulta el registro de pruebas antes de reintentar.</p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a>"+link,502);
+ async function finishedResponse(status,row){
+  const out=resultPage(status,row);
+  out.headers.append("Set-Cookie",setCookie(await sign(env,[state.exp,state.tx,String(state.amount),"finished",id,status])));
+  return out;
+ }
+ let row;
+ try{row=await readTestPayment(env.DB,state.tx);}catch{return waitPage();}
+ if(!row){
+  if(state.phase==="finished"&&state.id===id&&["approved","cancelled"].includes(state.status))return resultPage(state.status,null);
+  return failure("Pago no confirmado","No existe un pedido TEST vinculado a esta referencia.");
+ }
+ if(row.total_cents!==state.amount||(row.provider_transaction_id!==null&&row.provider_transaction_id!==providerID))return failure("Pago no confirmado","La referencia o el importe no coincide con el pedido.");
+ const finalStatus=row.status==="PAGO_CONFIRMADO"?"approved":row.status==="PAGO_CANCELADO"?"cancelled":null;
+ if(finalStatus){
+  if(row.provider_transaction_id!==providerID)return failure("Pago no confirmado","La transacción no coincide.");
+  return finishedResponse(finalStatus,row);
+ }
+ if(row.status!=="PAGO_SOLICITADO")return failure("Pago no confirmado","El pedido todavía no tiene un pago solicitado.");
+ if(state.phase==="verified"&&state.id===id&&["approved","cancelled"].includes(state.status)){
+  try{return await finishedResponse(state.status,await finishTestPayment(env.DB,state.tx,state.amount,providerID,state.status));}catch{return waitPage();}
+ }
  if(state.phase!=="pending")return failure("Pago no confirmado","La referencia no coincide.");
  try{
-  const result=await confirmTest(apiEnv(env),{id:state.tx,total:state.amount},{id:Number(id),clientTxId:tx},fetcher);
-  const response=resultPage(result.status);
-  response.headers.append("Set-Cookie",setCookie(await sign(env,[state.exp,state.tx,String(state.amount),"finished",id,result.status])));
-  return response;
- }catch{return failure("Pago no confirmado","La confirmación no coincide con el total de la prueba. No se creó un pedido.",502);}
+  if(!await beginTestConfirmation(env.DB,state.tx,state.amount,providerID))return waitPage();
+ }catch{return waitPage();}
+ let result;
+ try{result=await confirmTest(apiEnv(env),{id:state.tx,total:state.amount},{id:providerID,clientTxId:tx},fetcher);}catch{return waitPage();}
+ // A verified provider response may safely be persisted again, without a second Confirm.
+ try{return await finishedResponse(result.status,await finishTestPayment(env.DB,state.tx,state.amount,providerID,result.status));}
+ catch{
+  const out=page("Pago verificado; registro pendiente","<p>PayPhone respondió, pero falta guardar el estado del pedido. No vuelvas a pagar. Recarga esta página para finalizar el registro.</p>"+link,502);
+  out.headers.append("Set-Cookie",setCookie(await sign(env,[state.exp,state.tx,String(state.amount),"verified",id,result.status])));
+  return out;
+ }
 }
 export async function enhanceCheckout(html){
  const oldScript=html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
@@ -92,14 +124,17 @@ export async function enhanceCheckout(html){
   '$("pp-form").hidden=!ppEligible;',
   '$("approve").hidden=ppEligible;',
   '$("pp-note").textContent=ppEligible?"Conexión de prueba con PayPhone; solo para administradores. Verifica que el formulario indique TEST.":"El envío, los juegos y las variantes pendientes siguen en el simulador hasta validar la cotización.";',
-  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal}):"";'
+  'let ppKey=readLocal("supermuebles:prueba-milton:order-key:v1");',
+  'if(ppEligible&&ppKey?.context!==context()){ppKey={context:context(),key:crypto.randomUUID()};writeLocal("supermuebles:prueba-milton:order-key:v1",ppKey);}',
+  '$("pp-cart").value=ppEligible?JSON.stringify({items:[...order],mode:"retiro",purchaseType:"piezas",total:subtotal,orderKey:ppKey?.key}):"";' 
  ].join("\n"));
  const eventAnchor='$("approve").addEventListener("click",()=>{';
  if(!script.includes(eventAnchor))throw Error("Control de pago no encontrado");
+ script=script.replace('writeLocal(resultStorage,null);clearOrder();go("catalogo");','writeLocal(resultStorage,null);writeLocal("supermuebles:prueba-milton:order-key:v1",null);clearOrder();go("catalogo");');
  script=script.replace(eventAnchor,'$("pp-form").addEventListener("submit",event=>{if(refreshCart()||!order||$("pp-form").hidden){event.preventDefault();say("Revisa el carrito actualizado antes de pagar.");return;}if(!$("pp-test").checked){event.preventDefault();return;}$("pp-submit").disabled=true;});\n'+eventAnchor);
  const originalDialog='<p class="muted">Importe de prueba. No se pide tarjeta ni se realiza ningún cargo.</p><div class="actions"><button id="approve" class="primary">Simular pago</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
  if(!html.includes(originalDialog))throw Error("Diálogo de pago cambió");
- const newDialog='<p id="pp-note" class="muted">Importe de prueba. No se realiza ningún cargo real.</p><form id="pp-form" method="post" action="'+START+'" hidden><input id="pp-cart" type="hidden" name="cart"><label class="delivery-check"><input id="pp-test" required type="checkbox" name="test" value="yes"> Confirmo que PayPhone permanece en modo Prueba.</label><button id="pp-submit" type="submit" class="primary full">Ir a PayPhone TEST</button><p class="note">Solo administradores. <a href="/admin/">Entrar al panel</a> si es necesario.</p></form><div class="actions"><button id="approve" class="primary">Simular localmente (sin PayPhone)</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
+ const newDialog='<p id="pp-note" class="muted">Importe de prueba. No se realiza ningún cargo real.</p><form id="pp-form" method="post" action="'+START+'" hidden><input id="pp-cart" type="hidden" name="cart"><label class="delivery-check"><input id="pp-test" required type="checkbox" name="test" value="yes"> Confirmo que PayPhone permanece en modo Prueba.</label><button id="pp-submit" type="submit" class="primary full">Registrar e ir a PayPhone TEST</button><button type="submit" formaction="'+ORDERS+'" class="plain full">Registrar pedido TEST sin pagar</button><p class="note">Solo administradores. <a href="/admin/">Entrar al panel</a> si es necesario.</p></form><div class="actions"><button id="approve" class="primary">Simular localmente (sin PayPhone)</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(script));const digest=btoa(String.fromCharCode(...new Uint8Array(hash)));
- return html.replace(originalDialog,newDialog).replace(/script-src 'sha256-[^']+'/,"script-src 'sha256-"+digest+"'").replace("form-action 'none'","form-action 'self' https://pay.payphonetodoesposible.com").replace("No guarda pedidos ni procesa pagos. No ingreses datos personales.","No guarda pedidos ni realiza cargos reales. PayPhone TEST solo para administradores.").replace("<script>"+oldScript+"</script>","<script>"+script+"</script>");
+ return html.replace(originalDialog,newDialog).replace(/script-src 'sha256-[^']+'/,"script-src 'sha256-"+digest+"'").replace("form-action 'none'","form-action 'self' https://pay.payphonetodoesposible.com").replace("No guarda pedidos ni procesa pagos. No ingreses datos personales.","Guarda únicamente pedidos TEST y no realiza cargos reales. Solo administradores.").replace("<script>"+oldScript+"</script>","<script>"+script+"</script>");
 }
