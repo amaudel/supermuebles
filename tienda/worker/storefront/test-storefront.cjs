@@ -45,6 +45,15 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.locator("#review").click();await p.waitForURL(host+"/pedido/compra-demo");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
  await p.selectOption("#city","quito");
+ for(const action of ["#privacy-close","Escape","#privacy-back"]){
+   await p.click("#privacy-open");
+   await p.waitForSelector("#privacy-body .legal");
+   assert.equal(await p.evaluate(()=>document.activeElement.id),"privacy-close");
+   if(action==="Escape")await p.keyboard.press("Escape");else await p.click(action);
+   await p.waitForSelector("#privacy-dialog",{state:"hidden"});
+   assert.equal(await p.inputValue("#city"),"quito");
+   assert.equal(await p.evaluate(()=>document.activeElement.id),"privacy-open");
+ }
  if(width===360){
    await p.context().setOffline(true);
    await p.route("**/api/compra-demo",route=>route.abort(),{times:1});
@@ -54,7 +63,16 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.click("#review");
  await p.waitForSelector("#accept");
  assert.match(await p.innerText("#total"),/1[.,]?820/);
- await p.check("#accept");await p.click("#pay");await p.click("#cancel");
+ await p.check("#accept");await p.click("#pay");
+ const invite=p.locator("#payphone-test");
+ assert.equal(await invite.getAttribute("href"),"/pedido/invitado-prueba/entrar");
+ const popup=p.waitForEvent("popup");
+ await invite.click();
+ const guest=await popup;
+ await guest.waitForSelector("#invite-form");
+ await guest.close();
+ assert.ok(await p.isVisible("#simulate"));
+ await p.click("#cancel");
  assert.equal(await p.isDisabled("#pay"),true);
  await p.check("#accept");await p.click("#pay");await p.click("#simulate");
  await p.waitForSelector("#receipt:not([hidden])");
