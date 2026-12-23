@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS payphone_test_orders (
  status TEXT NOT NULL DEFAULT 'REGISTRADO' CHECK (status IN ('REGISTRADO','PAGO_SOLICITADO','PAGO_NO_INICIADO','PAGO_CONFIRMADO','PAGO_CANCELADO')),
  payment_reference TEXT UNIQUE,
  provider_transaction_id INTEGER,
+ interrupted_at TEXT,
  CHECK (total_cents = base_cents + tax_cents)
 );
 CREATE INDEX IF NOT EXISTS idx_payphone_test_orders_created ON payphone_test_orders(created_at DESC);
