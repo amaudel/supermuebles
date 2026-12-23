@@ -39,7 +39,7 @@ export async function prepareTest(env, tx, fetcher=fetch) {
   const result=await post(env,"/Prepare",{
     amount:tx.total, amountWithTax:tx.base, tax:tx.tax, amountWithoutTax:tx.exempt,
     clientTransactionId:tx.id, storeId:env.PAYPHONE_STORE_ID, currency:"USD",
-    reference:"SUPERMUEBLES - PRUEBA SIN PEDIDO", responseUrl:host+"/pago/resultado",
+    reference:tx.id.startsWith("CART")?"SUPERMUEBLES - CARRITO TEST":"SUPERMUEBLES - PRUEBA SIN PEDIDO", responseUrl:host+"/pago/resultado",
     cancellationUrl:host+"/pedido/prueba-milton/checkout", timeZone:-5
   },fetcher);
   function safeURL(s) {
