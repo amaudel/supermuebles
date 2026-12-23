@@ -16,3 +16,7 @@ Thumbs.db
 
 # Secretos locales de Wrangler
 .dev.vars
+
+# Salidas de inspección del generador de checkout
+tienda/worker/storefront/checkout-live.html
+tienda/worker/storefront/checkout-rendered.js

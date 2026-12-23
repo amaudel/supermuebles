@@ -1350,7 +1350,7 @@ input, textarea { caret-color: var(--accent); }
 }
 .js #cotizador:empty { min-height:540px; }
 @media(max-width:599px) {
-  .page-catalogo .cats {display:none}
+  .page-catalogo .catalog-wrap .cats {display:none}
   .page-catalogo .item figcaption { grid-row:1 }
   .page-catalogo .item figcaption p { margin-top:.4rem }
 }
