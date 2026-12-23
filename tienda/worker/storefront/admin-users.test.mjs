@@ -10,6 +10,9 @@ const pw='Private test password 123!';
 test('only existing owner can open user management; no anonymous or CSRF mutation',async()=>{
  assert.equal(await isOwner(r('/api/admin/usuarios',await legacy('owner@example.invalid')),env),true);
  assert.equal((await usersRoute(r('/api/admin/usuarios'),env,isOwner)).status,403);
+ const activation=await usersRoute(r('/api/admin/activar-usuario'),env,isOwner);assert.equal(activation.headers.get('Referrer-Policy'),'same-origin');
+ const own=await usersRoute(r('/api/admin/usuarios',await legacy('owner@example.invalid')),env,isOwner);assert.equal(own.headers.get('Referrer-Policy'),'same-origin');
+ assert.equal((await usersRoute(r('/api/admin/activar-usuario','',{method:'POST',headers:{Origin:'null'},body:new URLSearchParams({token:'x',password:'test'})}),env,isOwner)).status,403);
  const owner=await legacy('owner@example.invalid');assert.equal((await usersRoute(r('/api/admin/usuarios',owner,{method:'POST',body:new URLSearchParams({act:'create',email:'x@example.invalid',role:'seller',name:'X'})}),env,isOwner)).status,403);
 });
 test('one-use invitation, no shared-code login, roles, revocation and reset',async()=>{
