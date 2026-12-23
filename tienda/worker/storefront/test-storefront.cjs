@@ -59,6 +59,14 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.check("#accept");await p.click("#pay");await p.click("#simulate");
  await p.waitForSelector("#receipt:not([hidden])");
  assert.match(await p.innerText("#receipt"),/SIN COBRO REAL/);
+ const printButton=p.getByRole("button",{name:"Imprimir o guardar comprobante",exact:true});
+ assert.ok(await printButton.locator('svg[aria-hidden="true"]').isVisible());
+ await p.evaluate(()=>{window.print=()=>{window.printCalled=true}});
+ await printButton.click();
+ assert.equal(await p.evaluate(()=>window.printCalled),true);
+ await p.emulateMedia({media:"print"});
+ assert.equal(await printButton.isVisible(),false);
+ await p.emulateMedia({media:"screen"});
  assert.equal(await p.evaluate(()=>window.dataLayer.filter(e=>e.event==="purchase_demo_completed").length),1);
  await p.reload();await p.waitForSelector("#receipt:not([hidden])");
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
