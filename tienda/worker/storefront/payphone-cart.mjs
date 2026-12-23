@@ -5,7 +5,7 @@ import {prepareTest,confirmTest} from "./payphone.mjs";
 import {isAdmin,mac,eq,page} from "./payphone-probe.mjs";
 export const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev";
 const ORIGIN="https://"+HOST,START="/api/admin/payphone-carrito",RETURN="/pago/resultado";
-const CHECKOUT="/pedido/prueba-milton/checkout",COOKIE="sm_pp_cart",TTL=20*60;
+const CHECKOUT="/pedido/prueba-milton/checkout?modo=admin",COOKIE="sm_pp_cart",TTL=20*60;
 const now=()=>Math.floor(Date.now()/1000),fmt=n=>"$"+(n/100).toFixed(2);
 export function extractCatalog(html){
  const hit=html.match(/(?:^|\n)const catalog = (\[[^\n]+\]);\s*(?:\n|$)/);
@@ -100,7 +100,7 @@ export async function cartTest(request,env,getCatalog,fetcher=fetch){
    const row=await noteTestInterruption(env.DB,ref,state.amount);
    if(!row||row.total_cents!==state.amount)return failure("Pago no confirmado","La referencia no coincide con un pedido.");
    if(row.status==="PAGO_CONFIRMADO"||row.status==="PAGO_CANCELADO")return page("Pedido TEST ya verificado","<p>Este pedido ya tiene un resultado definitivo. No se modificó su estado.</p><p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a></p>"+link);
-   const out=page("Saliste de PayPhone sin confirmar el pago","<p>Registramos la salida de la pasarela para el pedido <strong>"+escape(row.id)+"</strong>. No se ha marcado como pagado ni como cancelado por PayPhone, porque no recibimos una confirmación.</p><p>En modo TEST puedes iniciar otra prueba, manteniendo la anterior en el historial.</p><p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a></p><p><a href=\""+CHECKOUT+"?nuevaPrueba=1\">Iniciar otra prueba con el carrito</a></p>");
+   const out=page("Saliste de PayPhone sin confirmar el pago","<p>Registramos la salida de la pasarela para el pedido <strong>"+escape(row.id)+"</strong>. No se ha marcado como pagado ni como cancelado por PayPhone, porque no recibimos una confirmación.</p><p>En modo TEST puedes iniciar otra prueba, manteniendo la anterior en el historial.</p><p><a class=\"btn\" href=\""+ORDERS+"\">Ver pedidos TEST</a></p><p><a href=\""+CHECKOUT+"&nuevaPrueba=1\">Iniciar otra prueba con el carrito</a></p>");
    out.headers.append("Set-Cookie",setCookie(await sign(env,[state.exp,state.tx,String(state.amount),"interrupted","0","none"])));
    return out;
   }catch{return failure("Salida sin confirmar","No se pudo registrar la salida. El pedido no se marcó como pagado.",502);}
