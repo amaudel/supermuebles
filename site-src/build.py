@@ -197,6 +197,8 @@ def webp_srcset(html):
         if not found:
             return m.group(0)
         sizes = '(max-width: 859px) 92vw, 60vw' if w >= 1500 else '(max-width: 599px) 92vw, (max-width: 1023px) 46vw, 33vw'
+        if name == 'sala-francis' and 'fetchpriority="high"' in html[m.end():m.end()+165].split('>')[0]:
+            sizes = '(max-width: 859px) 100vw, 54vw'
         return '%s srcset="%s" sizes="%s"' % (m.group(0), ', '.join('%s-%d.webp %dw' % (base, x, x) for x in found), sizes)
     return re.sub(r'(<img src="(img/[^"]+)\.jpg" width="(\d+)")', one, html)
 

@@ -228,7 +228,7 @@
   $$('video[data-ambient]').forEach(function (v) {
     var wrap = v.closest('.hero, .clip');
     var btn = wrap && $('.vista-toggle', wrap);
-    var paused = false;
+    var paused = v.hasAttribute("data-manual");
     var saver = navigator.connection && navigator.connection.saveData;
     if (v.dataset.srcM && window.matchMedia('(max-width: 859px)').matches) v.src = v.dataset.srcM;
     var play = function () { var p = v.play(); if (p && p.catch) p.catch(function () {}); };
@@ -765,4 +765,13 @@
     }
   }
 
+})();
+
+// Señales locales. No se incluyen parámetros, contactos ni identificadores.
+(function () {
+  const emit = event => (window.dataLayer ??= []).push({event, environment: 'demo'});
+  if (['/catalogo','/salas','/comedores','/dormitorios'].includes(location.pathname.replace(/\/$/, ''))) emit('view_catalog');
+  document.addEventListener('click', e => {
+    if (e.target.closest('a[href^="https://wa.me/"]')) emit('whatsapp_click');
+  });
 })();

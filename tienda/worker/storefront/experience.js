@@ -53,18 +53,16 @@ export function withStorefront(original,{html,header,css,cart}) {
    .on("head",{element(e){e.append('<link rel="stylesheet" href="'+base+'/interfaz.css"><script defer src="'+base+'/interfaz.js"></script>',raw);}})
    .on("header#top",{element(e){e.replace(header,raw);}});
   if(catalogRoutes.has(path)){
-   rw.on("section.catalog-wrap",{element(e){e.prepend('<p id="sm-demo-entry" class="sm-catalog-info"><strong>'+Object.keys(models).length+' modelos con ficha completa</strong> ya están habilitados en el carrito y el checkout de prueba. Los demás pasarán de solo cotización a compra en línea cuando sus fichas estén completas y revisadas. No se generan pedidos ni cobros en esta prueba.</p>',raw);}});
+   rw.on("section.catalog-wrap",{element(e){e.prepend('<p id="sm-demo-entry" class="sm-catalog-info"><strong>Compra de prueba.</strong> Los precios son de simulación. Para confirmar el valor de un mueble, pide una cotización.</p>',raw);}});
    rw.on("li.item[id]",{element(e){
-    const slug=models[e.getAttribute("id")];
+    const id=e.getAttribute("id"),slug=models[id];
+    e.append('<a class="sm-tailor" href="/a-medida?modelo='+encodeURIComponent(id)+'#cotizador">Adaptar a mi espacio</a>',raw);
     if(slug)e.append('<span class="sm-model-tag sm-model-tag--cart">Carrito de prueba</span><a class="sm-model-action ulink" data-sm-demo-ficha href="'+base+'/ficha/'+slug+'">Ver ficha</a>',raw);
     else e.append('<span class="sm-model-tag">Solo cotización</span>',raw);
    }});
   }
   if(path==="/"){
    rw.on(".hero--fab .hero-video",{element(e){e.setAttribute("poster","/img/fabrica-poster-4.jpg");}});
-   rw.on('.hero--fab .hero-actions a[href="/catalogo"]',{element(e){e.remove();}});
-   rw.on(".hero--fab .hero-actions",{element(e){e.prepend('<a class="btn sm-hero-catalog" href="/catalogo">Ver el catálogo</a>',raw);}});
-   rw.on('.hero--fab .hero-actions a[href^="https://wa.me/"]',{element(e){e.setAttribute("class","link sm-hero-secondary");}});
   }
   return rw.transform(out);
  };
