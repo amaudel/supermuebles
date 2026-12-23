@@ -11,14 +11,23 @@ async function post(env, path, body, fetcher) {
   let r;
   try {
     r = await fetcher(ROOT + path, {
-      method:"POST", redirect:"error",
+      method:"POST", redirect:"manual",
       headers:{Authorization:"Bearer "+env.PAYPHONE_TOKEN,"Content-Type":"application/json"},
       body:JSON.stringify(body), signal:AbortSignal.timeout(10000)
     });
   } catch {
     throw new Error("PayPhone no respondió");
   }
-  if (!r.ok) throw new Error("PayPhone rechazó la solicitud (HTTP "+r.status+")");
+  if (!r.ok) {
+    // Only expose machine-readable numeric codes; never remote messages or credentials.
+    let code = "";
+    try {
+      const e = await r.json();
+      const c = String(e?.errorCode ?? e?.ErrorCode ?? "");
+      if (/^\d{1,6}$/.test(c)) code = " · código " + c;
+    } catch {}
+    throw new Error("PayPhone rechazó la solicitud (HTTP " + r.status + code + ")");
+  }
   let result;
   try { result = await r.json(); } catch { throw new Error("Respuesta de PayPhone inválida"); }
   if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Respuesta de PayPhone inválida");
