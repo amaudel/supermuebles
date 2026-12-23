@@ -80,3 +80,22 @@ test("concurrent callbacks only one Confirm; final status remains safe",async()=
  const b=await cartTest(new Request(url,{headers:{cookie}}),env,getCatalog,f);assert.equal(b.status,502);assert.equal(confirmCalls,1);
  unblock();assert.equal((await a).status,200);assert.equal(sqlite.prepare("SELECT status FROM payphone_test_orders WHERE payment_reference=?").get(txn).status,"PAGO_CONFIRMADO");
 });
+test("PayPhone X without transaction ID persists interruption only, forged returns rejected",async()=>{
+ let cancelUrl,txn,calls=0;
+ const f=async(url,opt)=>{calls++;assert.match(url,/Prepare$/);const body=JSON.parse(opt.body);cancelUrl=body.cancellationUrl;txn=body.clientTransactionId;return Response.json({paymentId:"test",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=test"});};
+ const pay=await cartTest(req({...payload,orderKey:"dddccccc-1234-4abc-8abc-012345678904"}),env,getCatalog,f);
+ assert.equal(pay.status,303);assert.match(cancelUrl,/cancelCart=1&ref=CART[a-f0-9]{24}&proof=[a-f0-9]{64}/);
+ const cookie=pay.headers.get("set-cookie").split(";")[0];
+ assert.equal((await cartTest(new Request(cancelUrl),env,getCatalog,noCall)).status,400);
+ const fake=new URL(cancelUrl);fake.searchParams.set("proof","0".repeat(64));
+ assert.equal((await cartTest(new Request(fake,{headers:{cookie}}),env,getCatalog,noCall)).status,400);
+ assert.equal(sqlite.prepare("SELECT interrupted_at FROM payphone_test_orders WHERE payment_reference=?").get(txn).interrupted_at,null);
+ const providerReturn=new URL(cancelUrl);providerReturn.searchParams.set("id","0");providerReturn.searchParams.set("clientTransactionId",txn);const real=await cartTest(new Request(providerReturn,{headers:{cookie}}),env,getCatalog,noCall);assert.equal(real.status,200);assert.match(await real.text(),/sin confirmar el pago/);
+ const row=sqlite.prepare("SELECT status,interrupted_at,provider_transaction_id FROM payphone_test_orders WHERE payment_reference=?").get(txn);
+ assert.equal(row.status,"PAGO_SOLICITADO");assert.ok(row.interrupted_at);assert.equal(row.provider_transaction_id,null);assert.equal(calls,1);
+});
+test("forged provider ID never changes paid order",async()=>{
+ const row=sqlite.prepare("SELECT payment_reference,provider_transaction_id FROM payphone_test_orders WHERE status='PAGO_CONFIRMADO' LIMIT 1").get();
+ const fake=await cartTest(new Request(ret+"?id=999&clientTransactionId="+row.payment_reference),env,getCatalog,noCall);
+ assert.equal(fake.status,400);assert.equal(sqlite.prepare("SELECT status FROM payphone_test_orders WHERE payment_reference=?").get(row.payment_reference).status,"PAGO_CONFIRMADO");
+});
