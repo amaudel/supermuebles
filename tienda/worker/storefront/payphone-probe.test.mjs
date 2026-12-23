@@ -21,3 +21,4 @@ test("opens genuine URL; callback requires signed matching state; replay uses si
  const again=await payphoneProbe(new Request(resultURL,{headers:{cookie:good.headers.get("set-cookie").split(";")[0]}}),env,f);assert.equal(again.status,200);assert.equal(callCount,2);
 });
 test("cannot fake approved callback with query alone",async()=>{const v=await payphoneProbe(new Request(ret+"?id=123&clientTransactionId=TESTabc"),env,()=>{throw Error("unexpected")});assert.equal(v.status,400);assert.doesNotMatch(await v.text(),/Prueba aprobada por PayPhone/);});
+test("provider failure exposes numeric code only, not private data",async()=>{const p=await payphoneProbe(prepareRequest(),env,async()=>Response.json({errorCode:5,message:"<script>private-token</script>"},{status:400}));assert.equal(p.status,502);const body=await p.text();assert.match(body,/HTTP 400 · código 5/);assert.doesNotMatch(body,/private-token|<script>/);});
