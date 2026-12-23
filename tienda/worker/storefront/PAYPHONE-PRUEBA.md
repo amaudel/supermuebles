@@ -7,3 +7,11 @@ Prueba privada PayPhone (23 dic 2026)
 - Pruebas locales: node --test tienda/worker/storefront/payphone*.test.mjs (10 casos, mocks, ningún cargo).
 - La rama no se fusiona hasta validar desde el navegador el Prepare y Confirm de PayPhone en TEST. El checkout actual sigue siendo simulado.
 - Despliegue piloto directo: se conservó la versión b99e46f4-d64f-4319-8bcf-dd07e6545fbf como punto de retorno y se publicó 3195d6ac-ed77-42cb-9ca9-51fc8ec07499. Las vinculaciones y los activos se conservaron.
+
+
+## Validación 23-12-2026, etapa carrito
+
+- D1 existente `supermuebles-tienda-pruebas`: tabla `payphone_test_orders` separada de pedidos ordinarios. Aplicar `payphone-test-orders.sql` en una base nueva; si ya existe, comprobar `PRAGMA table_info(payphone_test_orders)` y agregar `interrupted_at TEXT` solamente si falta.
+- Admin: `/api/admin/pedidos-prueba`. Carrito TEST de retiro en Turi: precios de catálogo recalculados, IVA incluido, UUID de idempotencia y asociación al identificador PayPhone. No habilitar cobros reales ni envíos sin cotización validada.
+- Prueba en vivo: dos sillas / $360, registro repetido sin duplicar, confirmación persistida; salida por X para $180 devuelve `id=0` y queda no confirmada. Referencia falsa rechazada. 23 pruebas Node/SQLite correctas. No se usaron datos de pago reales.
+- La confirmación válida se registra una vez; una respuesta incierta queda pendiente de conciliación. La salida de la pasarela (id=0) no equivale a confirmación bancaria de cancelación. La rama permanece separada de main.
