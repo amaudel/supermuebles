@@ -5,7 +5,7 @@ import {createHmac} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {readSettings,deliverySettings,configuredDelivery,DEFAULT,checkConfiguredQuote,taxSplit} from "./payphone-settings.mjs";
 import {calculateQuote,extractCatalog,enhanceCheckout} from "./payphone-cart.mjs";
-const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
+const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
 const db={prepare(sql){const st=sqlite.prepare(sql);const ops=(...args)=>({async first(){return st.get(...args)||null},async run(){return {meta:st.run(...args)}}});return {...ops(),bind:ops};}};
 const env={ADMIN_CODE:"test",DB:db},origin="https://supermuebles-cuenca.andresdelgado1984.workers.dev",url=origin+"/api/admin/configuracion-entrega",email="fake@example.invalid",exp=Math.floor(Date.now()/1000)+800,sig=createHmac("sha256","test").update("admin."+exp+"."+email).digest("hex"),cookie="sm_admin="+exp+"."+Buffer.from(email).toString("base64url")+"."+sig;
 const form={test:"yes",revision:"initial",iva:"15",production:"8",transit:"3",terms:"Entrega de prueba",inside:"20",assembly:"30","cuenca-mode":"zones","cuenca-fee":"","quito-mode":"quote","quito-fee":"","guayaquil-mode":"fixed","guayaquil-fee":"50","otro-mode":"quote","otro-fee":"","z1max":"5","z1fee":"0","z2max":"12","z2fee":"15","z3max":"25","z3fee":"25"};

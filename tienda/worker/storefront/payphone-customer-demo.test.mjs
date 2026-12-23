@@ -11,7 +11,7 @@ import {customerDemo,cartLines,demoQuote,DEMO,DEMO_API,preCheckoutUX,publicPrice
 import {DEFAULT} from "./payphone-settings.mjs";
 const html=readFileSync("checkout-original.html","utf8"),base=extractCatalog(html),o="https://supermuebles-cuenca.andresdelgado1984.workers.dev",settings={...DEFAULT,freeShipping:true,revision:"qa"};
 const payload={action:"quote",items:[["5-1",1]],city:"guayaquil",service:"puerta",access:"planta",profile:"demo1",address:"domicilio1",custom:false};
-const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT); CREATE TABLE payphone_test_delivery_settings(id INTEGER,revision TEXT,config TEXT,updated_at TEXT)");
+const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT); CREATE TABLE payphone_test_delivery_settings(id INTEGER,revision TEXT,config TEXT,updated_at TEXT)");
 sqlite.prepare("INSERT INTO payphone_test_delivery_settings VALUES(1,?,?,?)").run("qa",JSON.stringify(settings),"now");
 const db={prepare(sql){const st=sqlite.prepare(sql),ops=(...a)=>({async first(){return st.get(...a)||null},async run(){return {meta:st.run(...a)}},async all(){return{results:st.all(...a)}}});return {...ops(),bind:ops}}};
 const env={DB:db,ADMIN_CODE:"fixture-only"},get=()=>loadCatalog(db,base);

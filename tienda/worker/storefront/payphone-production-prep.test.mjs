@@ -8,7 +8,7 @@ import {readinessAdmin,readPolicy,readinessReport,READY_ADMIN,policySnapshot,pol
 import {validateCustomer,sealCustomer,openCustomer,validateFixtureInputs} from "./payphone-customer.mjs";
 import {calculateCart,extractCatalog,enhanceCheckout} from "./payphone-cart.mjs";
 import {DEFAULT} from "./payphone-settings.mjs";
-const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
+const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
 const db={prepare(sql){const st=sqlite.prepare(sql);const ops=(...args)=>({async first(){return st.get(...args)||null},async run(){return {meta:st.run(...args)}},async all(){return{results:st.all(...args)}}});return {...ops(),bind:ops};}};
 const env={ADMIN_CODE:"test",DB:db},host="https://supermuebles-cuenca.andresdelgado1984.workers.dev",email="fake@example.invalid",exp=Math.floor(Date.now()/1000)+800,sig=createHmac("sha256","test").update("admin."+exp+"."+email).digest("hex"),admin="sm_admin="+exp+"."+Buffer.from(email).toString("base64url")+"."+sig;
 const html=readFileSync("checkout-original.html","utf8"),base=extractCatalog(html),get=async()=>base;

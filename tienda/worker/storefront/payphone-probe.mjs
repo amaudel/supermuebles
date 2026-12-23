@@ -1,3 +1,4 @@
+import {personalToken,personalSession,allowedPersonal} from './admin-users.mjs';
 import {prepareTest,confirmTest} from "./payphone.mjs";
 const HOST="supermuebles-cuenca.andresdelgado1984.workers.dev";
 const ORIGIN="https://"+HOST;
@@ -14,12 +15,17 @@ async function mac(secret,message){const k=await crypto.subtle.importKey("raw",t
 function eq(a,b){if(a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;}
 async function isAdmin(req,env){
  if(!env.ADMIN_CODE||!env.DB)return false;
+ if(personalToken(req)){const u=await personalSession(req,env.DB);return !!u&&allowedPersonal(u.role,new URL(req.url).pathname);}
  const [exp,encoded,sig,...rest]=cookie(req,"sm_admin").split(".");
  if(rest.length||!/^\d{1,12}$/.test(exp||"")||Number(exp)<now()||!encoded||!sig)return false;
  try {const email=new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0)));
  if(!eq(sig,await mac(env.ADMIN_CODE,"admin."+exp+"."+email)))return false;
- return !!await env.DB.prepare("SELECT id FROM admin_users WHERE email = ? AND active = 1").bind(email).first();}
+ return !!await env.DB.prepare("SELECT id FROM admin_users WHERE email = ? AND active = 1 AND role NOT IN ('operational_admin','seller')").bind(email).first();}
  catch{return false;}
+}
+async function isOwner(req,env){
+ if(personalToken(req)||!await isAdmin(req,env))return false;
+ try{const encoded=cookie(req,"sm_admin").split(".")[1];const email=new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0)));return !!await env.DB.prepare("SELECT id FROM admin_users WHERE email=? AND active=1 AND role='admin'").bind(email).first()}catch{return false}
 }
 function page(title,body,status=200,extra={}){
  return new Response('<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'+title+' | Supermuebles</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f4f1ec;color:#30281f;font:16px/1.6 system-ui,sans-serif}main{width:min(100%,520px);background:#fff;padding:clamp(22px,6vw,42px);border-radius:18px;border:1px solid #d9d1c5}small{font-weight:700;letter-spacing:.12em;color:#735335}h1{font-size:clamp(26px,5vw,36px);line-height:1.16;margin:12px 0}b.badge{display:inline-block;margin:8px 0;background:#ffefc7;color:#644b18;padding:6px 10px;font-size:13px;border-radius:6px}button,a.btn{display:inline-block;border:0;background:#594431;color:white;padding:12px 18px;border-radius:8px;text-decoration:none;font:inherit;font-weight:700;cursor:pointer}label{display:block;margin:16px 0}a{color:#594431}p{margin:12px 0}</style></head><body><main><small>SUPERMUEBLES CUENCA</small><h1>'+title+'</h1><b class="badge">PRUEBA PRIVADA · SIN PEDIDOS REALES</b>'+body+'</main></body></html>',{status,headers:{...H,...extra}});
@@ -68,4 +74,4 @@ export async function payphoneProbe(request,env,fetcher=fetch){
  }catch{return page("No se pudo confirmar la prueba","<p>No se ha marcado ningún pago como aprobado. Comprueba el estado en PayPhone antes de volver a intentar.</p><a href=\""+START+"\">Volver</a>",502);}
 }
 
-export {isAdmin,mac,eq,page};
+export {isAdmin,isOwner,mac,eq,page};

@@ -5,7 +5,7 @@ import {createHmac} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {guestCheckout,GUEST,ADMIN_GUEST} from "./payphone-guest.mjs";
 import {extractCatalog} from "./payphone-cart.mjs";
-const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
+const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
 const db={prepare(sql){const st=sqlite.prepare(sql);const ops=(...args)=>({async first(){return st.get(...args)||null},async run(){return {meta:st.run(...args)}},async all(){return{results:st.all(...args)}}});return {...ops(),bind:ops};}};
 const env={ADMIN_CODE:"test",PAYPHONE_TOKEN:"test-token",PAYPHONE_STORE_ID:"test-store",DB:db},origin="https://supermuebles-cuenca.andresdelgado1984.workers.dev",email="fake@example.invalid",exp=Math.floor(Date.now()/1000)+800,sig=createHmac("sha256","test").update("admin."+exp+"."+email).digest("hex"),admin="sm_admin="+exp+"."+Buffer.from(email).toString("base64url")+"."+sig;
 const catalog=extractCatalog(readFileSync("checkout-original.html","utf8")),get=async()=>catalog;

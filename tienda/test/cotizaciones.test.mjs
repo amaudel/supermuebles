@@ -11,7 +11,7 @@ const cookie='sm_admin='+exp+'.'+Buffer.from(email).toString('base64url')+'.'+si
 const image=readFileSync(new URL('../../deploy/img/fabrica-poster-4.jpg',import.meta.url)).toString('base64')
 function setup(){
  const sql=new DatabaseSync(':memory:'),files=new Map()
- sql.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,name TEXT); INSERT INTO admin_users VALUES ('a','asesora@example.invalid',1,'A')")
+ sql.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,name TEXT,role TEXT); INSERT INTO admin_users VALUES ('a','asesora@example.invalid',1,'A','asesora')")
  const DB={prepare(query){
   const st=sql.prepare(query)
   const bind=(...args)=>({async first(){return st.get(...args)},async run(){return {meta:st.run(...args)}},async all(){return {results:st.all(...args)}}})

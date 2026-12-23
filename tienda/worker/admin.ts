@@ -1,3 +1,4 @@
+import { personalLogin, personalSession, personalToken, revokePersonal, isPersonalRole, allowedPersonal } from './storefront/admin-users.mjs';
 // API del panel de administración (fase 2), bajo /api/admin/*.
 // Acceso: correo registrado en admin_users + código compartido del panel (secreto ADMIN_CODE).
 // La sesión es una cookie firmada que lleva el correo, así cada cambio queda registrado con quién lo hizo.
@@ -39,6 +40,7 @@ const cookie = (valor: string, maxAge: number) => `${COOKIE}=${valor}; Max-Age=$
 type Usuaria = { id: string; email: string; name: string | null; role: string };
 
 async function usuariaDeSesion(env: Env, db: D1Database, request: Request): Promise<Usuaria | null> {
+  if (personalToken(request)) return personalSession(request, db);
   const m = (request.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
   if (!m) return null;
   const [exp, correo64, firma] = m[1].split('.');
@@ -47,7 +49,7 @@ async function usuariaDeSesion(env: Env, db: D1Database, request: Request): Prom
   try { email = deB64(correo64); } catch { return null; }
   if (!(await iguales(firma, await hmac(env.ADMIN_CODE!, `admin.${exp}.${email}`)))) return null;
   // Si a alguien se le quita el acceso, su sesión deja de servir de inmediato.
-  return db.prepare('SELECT id, email, name, role FROM admin_users WHERE email = ? AND active = 1').bind(email).first<Usuaria>();
+  return db.prepare('SELECT id, email, name, role FROM admin_users WHERE email = ? AND active = 1 AND role NOT IN (\'operational_admin\',\'seller\')').bind(email).first<Usuaria>();
 }
 
 async function entrar(request: Request, env: Env, db: D1Database): Promise<Response> {
@@ -62,8 +64,12 @@ async function entrar(request: Request, env: Env, db: D1Database): Promise<Respo
   const normal = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const codigo = typeof d?.codigo === 'string' ? normal(d.codigo) : '';
   const codigoOk = codigo.length > 0 && codigo.length < 100 && (await iguales(codigo, normal(env.ADMIN_CODE!)));
-  const u = email ? await db.prepare('SELECT id FROM admin_users WHERE email = ? AND active = 1').bind(email).first() : null;
-  if (!codigoOk || !u) {
+  const u = email ? await db.prepare('SELECT id, role FROM admin_users WHERE email = ? AND active = 1').bind(email).first<{id:string,role:string}>() : null;
+  if (u && isPersonalRole(u.role)) {
+    const token = await personalLogin(db,email,d?.codigo);
+    if(token) return json({ok:true},200,{'Set-Cookie':cookie(token,SESION_HORAS*3600)});
+  }
+  if (!codigoOk || !u || isPersonalRole(u.role)) {
     await db.batch([
       db.prepare('INSERT INTO admin_intentos (at) VALUES (?)').bind(segundos()),
       db.prepare('DELETE FROM admin_intentos WHERE at < ?').bind(segundos() - 86400),
@@ -442,13 +448,14 @@ export async function adminApi(request: Request, env: Env, url: URL): Promise<Re
   if (m !== 'GET' && m !== 'HEAD' && request.headers.get('X-Requested-With') !== 'admin') return error('Solicitud no permitida.', 403);
 
   if (p === '/entrar' && m === 'POST') return entrar(request, env, db);
-  if (p === '/salir' && m === 'POST') return json({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });
+  if (p === '/salir' && m === 'POST') { await revokePersonal(request, db); return json({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) }); }
 
   const u = await usuariaDeSesion(env, db, request);
   if (!u) return error('Tu sesión terminó. Vuelve a entrar.', 401);
+  if (isPersonalRole(u.role) && !allowedPersonal(u.role,url.pathname)) return error('No tienes permiso para esta sección.',403);
 
   if (p === '/yo' && m === 'GET') {
-    await limpiezaDelDia(env, db);
+    if (!isPersonalRole(u.role)) await limpiezaDelDia(env, db);
     return json({ email: u.email, nombre: u.name, rol: u.role });
   }
   if (p === '/pedidos' && m === 'GET') return listarPedidos(db, url);

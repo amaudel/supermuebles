@@ -166,9 +166,9 @@ main { padding: var(--m); max-width: 90rem; margin: 0 auto; }
 <section class="entrada" id="entrada" hidden>
   <form id="f-entrar" novalidate>
     <h1>Panel de pedidos</h1>
-    <p>Entra con tu correo y el código del panel.</p>
+    <p>Entra con tu correo y contraseña personal (o el código de acceso del propietario).</p>
     <label>Correo<input type="email" name="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
-    <label for="codigo">Código del panel</label>
+    <label for="codigo">Contraseña o código de acceso</label>
     <div class="clave">
       <input type="password" id="codigo" name="codigo" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required>
       <button type="button" class="ojo" id="ver-codigo" aria-label="Mostrar el código" aria-pressed="false">
@@ -336,7 +336,16 @@ main { padding: var(--m); max-width: 90rem; margin: 0 auto; }
   function mostrarApp(yo) {
     $('#entrada').hidden = true; $('#app').hidden = false;
     $('#quien').textContent = yo.nombre ? yo.nombre + ' · ' + yo.email : yo.email;
-    cargarPedidos();
+    var personal = yo.rol === 'operational_admin' || yo.rol === 'seller';
+    var seller = yo.rol === 'seller';
+    $$('[data-tab]').forEach(function(el){el.hidden=(personal&&el.dataset.tab==='ajustes')||(seller&&['modelos','fichas'].includes(el.dataset.tab));});
+    $$('.barra a').forEach(function(el){
+      var href=el.getAttribute('href')||'';
+      if(href.includes('/api/admin/usuarios'))el.hidden=yo.rol!=='admin';
+      else if(personal)el.hidden=!(href.includes('/api/admin/pedidos-prueba')||(!seller&&(/fichas-comerciales|catalogo-preparacion/.test(href))));
+      else el.hidden=false;
+    });
+    $('.tabs [data-tab="pedidos"]').click();
   }
   $('#f-entrar').addEventListener('submit', function (e) {
     e.preventDefault();

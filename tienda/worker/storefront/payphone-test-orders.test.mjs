@@ -6,7 +6,7 @@ import {readFileSync} from "node:fs";
 import {registerTestOrder,ordersTest,claimTestPayment} from "./payphone-test-orders.mjs";
 import {calculateCart,extractCatalog} from "./payphone-cart.mjs";
 const sqlite=new DatabaseSync(":memory:");
-sqlite.exec("CREATE TABLE admin_users (id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES ('1','demo@example.invalid',1); CREATE TABLE orders (id TEXT);");
+sqlite.exec("CREATE TABLE admin_users (id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES ('1','demo@example.invalid',1); CREATE TABLE orders (id TEXT);");
 const sql=readFileSync(new URL("./payphone-test-orders.sql",import.meta.url),"utf8");sqlite.exec(sql);sqlite.exec(sql);
 const db={prepare(sql){const s=sqlite.prepare(sql);return{bind(...a){return {async run(){return {meta:s.run(...a)}},async first(){return s.get(...a)||null},async all(){return {results:s.all(...a)}}}},async all(){return{results:s.all()}}}}};
 const catalog=extractCatalog(readFileSync(new URL("./checkout-original.html",import.meta.url),"utf8"));

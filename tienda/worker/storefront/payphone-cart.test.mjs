@@ -8,7 +8,7 @@ const origin="https://supermuebles-cuenca.andresdelgado1984.workers.dev";
 const start=origin+"/api/admin/payphone-carrito";
 const ret=origin+"/pago/resultado";
 const sqlite=new DatabaseSync(":memory:");
-sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES('fake-admin','test@example.invalid',1);");
+sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('fake-admin','test@example.invalid',1);");
 sqlite.exec(readFileSync(new URL("./payphone-test-orders.sql",import.meta.url),"utf8"));
 const db={prepare(sql){const stm=sqlite.prepare(sql);return{bind(...args){return{async first(){return stm.get(...args)||null},async run(){return{meta:stm.run(...args)}},async all(){return{results:stm.all(...args)}}}}}}};
 const env={ADMIN_CODE:"test-admin",PAYPHONE_TOKEN:"fake-token",PAYPHONE_STORE_ID:"fake-store",DB:db};
