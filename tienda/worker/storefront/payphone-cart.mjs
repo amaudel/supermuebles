@@ -33,6 +33,7 @@ export function calculateCart(catalog,payload,settings=DEFAULT){
 export function calculateQuote(catalog,payload,settings=DEFAULT){
  if(!payload||payload.mode!=="envio"||!["cuenca","quito","guayaquil","otro"].includes(payload.city))throw Error("Destino de envío inválido");
  const cart=calculateCart(catalog,{...payload,mode:"retiro",total:payload.merchandise},settings);
+ if(settings.freeShipping&&payload.shipping!==0)throw Error("Las compras en línea tienen envío gratis.");
  if(settings.revision!=="initial"||payload.revision!==undefined)checkConfiguredQuote(payload,settings);
  for(const v of [payload.shipping,payload.services])if(!Number.isSafeInteger(v)||v<0||v>1000000)throw Error("Importe de entrega inválido");
  const total=cart.total+payload.shipping+payload.services;
@@ -151,6 +152,7 @@ export async function enhanceCheckout(html,settings=DEFAULT){
  script=script.replace("const draftDelivery=()=>SM_DELIVERY.quote({","const draftDelivery=()=>configuredDelivery({").replace('zones:[1,2,3].map(n=>({max:field("r"+n+"-max"),fee:field("r"+n+"-fee")}))\n});','zones:SERVER_SETTINGS.zones\n},SERVER_SETTINGS);');
  script=script.replace('$("rate-panel").hidden=!local;','$("rate-panel").hidden=true;');
  script=script.replace('const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds)]);','const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds),SERVER_SETTINGS.revision]);');
+ script=script.replace('field("delivery-mode")==="retiro"?"0":"50"','field("delivery-mode")==="retiro"||SERVER_SETTINGS.freeShipping?"0":"50"');
  script=script.replace('"quote-production":"8","quote-transit":"3"','"quote-production":String(SERVER_SETTINGS.production),"quote-transit":String(SERVER_SETTINGS.transit)');
  script=script.replace('$("delivery-result").textContent=noCity?', '$("delivery-result").title=SERVER_SETTINGS.terms; $("delivery-result").textContent=noCity?');
  script=script.replace('d.label+" · "+money(d.cents):d.reason;', 'd.label+" · "+money(d.cents)+(SERVER_SETTINGS.terms? " · "+SERVER_SETTINGS.terms:""):d.reason;');
