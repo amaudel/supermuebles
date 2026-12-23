@@ -1,0 +1,36 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {createHmac} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {registerTestOrder,ordersTest,claimTestPayment} from "./payphone-test-orders.mjs";
+import {calculateCart,extractCatalog} from "./payphone-cart.mjs";
+const sqlite=new DatabaseSync(":memory:");
+sqlite.exec("CREATE TABLE admin_users (id TEXT,email TEXT,active INTEGER); INSERT INTO admin_users VALUES ('1','demo@example.invalid',1); CREATE TABLE orders (id TEXT);");
+const sql=readFileSync(new URL("./payphone-test-orders.sql",import.meta.url),"utf8");sqlite.exec(sql);sqlite.exec(sql);
+const db={prepare(sql){const s=sqlite.prepare(sql);return{bind(...a){return {async run(){return {meta:s.run(...a)}},async first(){return s.get(...a)||null},async all(){return {results:s.all(...a)}}}},async all(){return{results:s.all()}}}}};
+const catalog=extractCatalog(readFileSync(new URL("./checkout-original.html",import.meta.url),"utf8"));
+const p={orderKey:"abcdefff-1234-4abc-8abc-012345678902",mode:"retiro",purchaseType:"piezas",items:[["5-1",1]],total:18000};
+const price=calculateCart(catalog,p);
+test("idempotent isolated order with server snapshot; no writes to ordinary orders",async()=>{
+ const a=await registerTestOrder(db,catalog,p,price),b=await registerTestOrder(db,catalog,p,price);
+ assert.equal(a.id,b.id);assert.equal(a.total_cents,18000);assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM payphone_test_orders").get().n,1);
+ const altered={...p,items:[["5-1",2]],total:36000};
+ await assert.rejects(registerTestOrder(db,catalog,altered,calculateCart(catalog,altered)),/carrito diferente/);
+ await claimTestPayment(db,a,"CART"+"a".repeat(24));
+ await assert.rejects(claimTestPayment(db,a,"CART"+"b".repeat(24)),/ya solicitado/);
+});
+const origin="https://supermuebles-cuenca.andresdelgado1984.workers.dev",link=origin+"/api/admin/pedidos-prueba";
+const env={DB:db,ADMIN_CODE:"test",PAYPHONE_TOKEN:"fake"};
+const expiry=Math.floor(Date.now()/1000)+600,e="demo@example.invalid",sig=createHmac("sha256",env.ADMIN_CODE).update("admin."+expiry+"."+e).digest("hex"),cookie="sm_admin="+expiry+"."+Buffer.from(e).toString("base64url")+"."+sig;
+test("private panel, invalid origin rejected, registered order rendered without user data",async()=>{
+ const get=async()=>catalog;
+ assert.equal((await ordersTest(new Request(link),env,get,calculateCart)).status,401);
+ const data={...p,orderKey:"abcdefff-1234-4abc-8abc-012345678903"};
+ const req=(o)=>new Request(link,{method:"POST",headers:{cookie,origin:o},body:new URLSearchParams({test:"yes",cart:JSON.stringify(data)})});
+ assert.equal((await ordersTest(req("https://malicious.invalid"),env,get,calculateCart)).status,403);
+ const resp=await ordersTest(req(origin),env,get,calculateCart);assert.equal(resp.status,303);
+ const panel=await ordersTest(new Request(origin+resp.headers.get("location"),{headers:{cookie}}),env,get,calculateCart);
+ assert.equal(panel.status,200);const body=await panel.text();assert.match(body,/Pedido TEST registrado correctamente/);assert.match(body,/Comedor Gabriela/);assert.match(body,/180.00/);assert.doesNotMatch(body,/demo@example.invalid/);
+});
