@@ -15,7 +15,7 @@ const price=calculateCart(catalog,p);
 test("idempotent isolated order with server snapshot; no writes to ordinary orders",async()=>{
  const a=await registerTestOrder(db,catalog,p,price),b=await registerTestOrder(db,catalog,p,price);
  assert.equal(a.id,b.id);assert.equal(a.total_cents,18000);assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
- assert.equal(sqlite.prepare("SELECT count(*) AS n FROM payphone_test_orders").get().n,1);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM payphone_test_orders_v2").get().n,1);
  const altered={...p,items:[["5-1",2]],total:36000};
  await assert.rejects(registerTestOrder(db,catalog,altered,calculateCart(catalog,altered)),/carrito diferente/);
  await claimTestPayment(db,a,"CART"+"a".repeat(24));
@@ -33,4 +33,29 @@ test("private panel, invalid origin rejected, registered order rendered without 
  const resp=await ordersTest(req(origin),env,get,calculateCart);assert.equal(resp.status,303);
  const panel=await ordersTest(new Request(origin+resp.headers.get("location"),{headers:{cookie}}),env,get,calculateCart);
  assert.equal(panel.status,200);const body=await panel.text();assert.match(body,/Pedido TEST registrado correctamente/);assert.match(body,/Comedor Gabriela/);assert.match(body,/180.00/);assert.doesNotMatch(body,/demo@example.invalid/);
+});
+test("admin quote persists catalog merchandise, separately approved shipping and immutable total",async()=>{
+ const {calculateQuote,cartTest}=await import("./payphone-cart.mjs");
+ const quote={...p,orderKey:"abcdefff-1234-4abc-8abc-012345678904",mode:"envio",city:"guayaquil",merchandise:18000,shipping:5000,services:0,total:23000};
+ assert.throws(()=>calculateQuote(catalog,{...quote,merchandise:10,total:5010}));
+ assert.throws(()=>calculateQuote(catalog,{...quote,total:18000}));
+ assert.throws(()=>calculateQuote(catalog,{...quote,shipping:-1,total:17999}));
+ const get=async()=>catalog;
+ const rq=new Request(link,{method:"POST",headers:{cookie,origin},body:new URLSearchParams({test:"yes",quote:"yes",cart:JSON.stringify(quote)})});
+ const res=await ordersTest(rq,env,get,calculateCart,calculateQuote);assert.equal(res.status,303);
+ const url=new URL(res.headers.get("location"),origin),id=url.searchParams.get("quoted");assert.ok(id);
+ const stored=sqlite.prepare("SELECT total_cents,shipping_cents,delivery_mode,quote_approved FROM payphone_test_orders_v2 WHERE id=?").get(id);
+ assert.deepEqual({...stored},{total_cents:23000,shipping_cents:5000,delivery_mode:"envio",quote_approved:1});
+ const view=await ordersTest(new Request(url,{headers:{cookie}}),env,get,calculateCart,calculateQuote);
+ assert.match(await view.text(),/Cotización TEST aprobada/);
+ const start=origin+"/api/admin/payphone-carrito",env2={...env,PAYPHONE_STORE_ID:"fake-store"};
+ const request=(more={})=>new Request(start,{method:"POST",headers:{cookie,origin},body:new URLSearchParams({test:"yes",orderId:id,...more})});
+ const noCall=()=>{throw Error("unexpected remote call")};
+ assert.equal((await cartTest(request({cart:JSON.stringify(quote)}),env2,get,noCall)).status,400);
+ let tx;
+ const f=async(url,opt)=>{if(url.endsWith("/Prepare")){const b=JSON.parse(opt.body);tx=b.clientTransactionId;assert.equal(b.amount,23000);return Response.json({paymentId:"test",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=test"});}
+ return Response.json({transactionId:456,clientTransactionId:tx,currency:"USD",amount:23000,statusCode:3,transactionStatus:"Approved"});};
+ const started=await cartTest(request(),env2,get,f);assert.equal(started.status,303);const c=started.headers.get("set-cookie").split(";")[0];
+ const result=await cartTest(new Request(origin+"/pago/resultado?id=456&clientTransactionId="+tx,{headers:{cookie:c}}),env2,get,f);
+ assert.equal(result.status,200);assert.match(await result.text(),/230.00 USD/);assert.equal(sqlite.prepare("SELECT status FROM payphone_test_orders_v2 WHERE id=?").get(id).status,"PAGO_CONFIRMADO");
 });
