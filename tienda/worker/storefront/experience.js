@@ -1,5 +1,5 @@
 import {ordersTest,ORDERS} from "./payphone-test-orders.mjs";
-import {cartTest,enhanceCheckout,extractCatalog,calculateCart} from "./payphone-cart.mjs";
+import {cartTest,enhanceCheckout,extractCatalog,calculateCart,calculateQuote} from "./payphone-cart.mjs";
 import {payphoneProbe} from "./payphone-probe.mjs";
 export function withStorefront(original,{html,header,css,cart}) {
  const hostname="supermuebles-cuenca.andresdelgado1984.workers.dev",base="/pedido/prueba-milton";
@@ -10,7 +10,7 @@ export function withStorefront(original,{html,header,css,cart}) {
  const demoHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer"};
  const raw={html:true};
  return async function storefront(request,env,ctx){
-  const registry=await ordersTest(request,env,async()=>extractCatalog(html),calculateCart);if(registry)return registry;
+  const registry=await ordersTest(request,env,async()=>extractCatalog(html),calculateCart,calculateQuote);if(registry)return registry;
   const cartResult=await cartTest(request,env,async()=>extractCatalog(html));if(cartResult)return cartResult;
   const probe=await payphoneProbe(request,env);if(probe)return probe;
   const url=new URL(request.url);const path=url.pathname.replace(/\/$/,"")||"/";
