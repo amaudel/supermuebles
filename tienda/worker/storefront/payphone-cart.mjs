@@ -1,3 +1,4 @@
+import {itemSellable,itemQtyAllowed} from "./payphone-catalog.mjs";
 import {DEFAULT,configuredDelivery,checkConfiguredQuote,taxSplit,readSettings} from "./payphone-settings.mjs";
 import {registerTestOrder,claimTestPayment,markTestFailure,readTestPayment,beginTestConfirmation,finishTestPayment,noteTestInterruption,readApprovedQuote,ORDERS} from "./payphone-test-orders.mjs";
 import {prepareTest,confirmTest} from "./payphone.mjs";
@@ -21,7 +22,7 @@ export function calculateCart(catalog,payload,settings=DEFAULT){
  for(const row of payload.items){
   if(!Array.isArray(row)||row.length!==2||typeof row[0]!=="string"||!/^(?:0|[1-9]\d{0,2})-(?:0|[1-9]\d{0,2})$/.test(row[0])||!Number.isInteger(row[1])||row[1]<1||row[1]>99||seen.has(row[0]))throw Error("Variante o cantidad inválida");
   const [i,j]=row[0].split("-").map(Number),product=catalog[i],item=product?.items?.[j];
-  if(!item?.name?.trim()||row[0]==="4-1")throw Error("Una variante requiere confirmar su precio por unidad. Solicita cotización.");
+  if(!itemSellable(item,row[0])||!itemQtyAllowed(item,row[1]))throw Error("Una variante requiere confirmar su precio por unidad. Solicita cotización.");
   const cent=Math.round(Number(item.price)*100);
   if(!Number.isSafeInteger(cent)||cent<=0)throw Error("Precio no disponible");
   seen.add(row[0]);total+=cent*row[1];
@@ -151,7 +152,7 @@ export async function enhanceCheckout(html,settings=DEFAULT){
  script="const SERVER_SETTINGS="+safe+";const configuredDelivery="+configuredDelivery.toString()+";\n"+script;
  script=script.replace("const draftDelivery=()=>SM_DELIVERY.quote({","const draftDelivery=()=>configuredDelivery({").replace('zones:[1,2,3].map(n=>({max:field("r"+n+"-max"),fee:field("r"+n+"-fee")}))\n});','zones:SERVER_SETTINGS.zones\n},SERVER_SETTINGS);');
  script=script.replace('$("rate-panel").hidden=!local;','$("rate-panel").hidden=true;');
- script=script.replace('const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds)]);','const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds),SERVER_SETTINGS.revision]);');
+ script=script.replace('const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds)]);','const context=()=>JSON.stringify([cartKey(),readFields(deliveryIds),SERVER_SETTINGS.revision,entries(cart).map(x=>[x.id,x.cents,x.max,x.name])]);');
  script=script.replace('field("delivery-mode")==="retiro"?"0":"50"','field("delivery-mode")==="retiro"||SERVER_SETTINGS.freeShipping?"0":"50"');
  script=script.replace('"quote-production":"8","quote-transit":"3"','"quote-production":String(SERVER_SETTINGS.production),"quote-transit":String(SERVER_SETTINGS.transit)');
  script=script.replace('$("delivery-result").textContent=noCity?', '$("delivery-result").title=SERVER_SETTINGS.terms; $("delivery-result").textContent=noCity?');
@@ -161,9 +162,9 @@ export async function enhanceCheckout(html,settings=DEFAULT){
  if(!script.includes(anchor))throw Error("Interfaz del checkout cambió");
  script=script.replace(anchor,anchor+[
   '',
-  'const ppEligible=Boolean(d.available&&!quotePath&&field("delivery-mode")==="retiro"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed||i.id==="4-1"));',
+  'const ppEligible=Boolean(d.available&&!quotePath&&field("delivery-mode")==="retiro"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed));',
   '$("pp-form").hidden=!ppEligible;',
-  'const quoteEligible=Boolean(d.available&&field("delivery-mode")==="envio"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed||i.id==="4-1")&&subtotal===provisional);',
+  'const quoteEligible=Boolean(d.available&&field("delivery-mode")==="envio"&&field("purchase-type")==="piezas"&&order&&!entries(order).some(i=>i.unconfirmed)&&subtotal===provisional);',
   '$("pp-quote-form").hidden=!quoteEligible;',
   '$("approve").hidden=ppEligible||quoteEligible;', 
   '$("pp-note").textContent=ppEligible?"Conexión de prueba con PayPhone; solo para administradores. Verifica que el formulario indique TEST.":quoteEligible?"El administrador debe registrar y aprobar los importes de envío TEST antes de pagar. Los valores son ejemplos, no tarifas reales.":"La selección requiere una cotización de producto o variante. No se cobra.";',
@@ -184,5 +185,5 @@ export async function enhanceCheckout(html,settings=DEFAULT){
  if(!html.includes(originalDialog))throw Error("Diálogo de pago cambió");
  const newDialog='<p id="pp-note" class="muted">Importe de prueba. No se realiza ningún cargo real.</p><form id="pp-form" method="post" action="'+START+'" hidden><input id="pp-cart" type="hidden" name="cart"><label class="delivery-check"><input id="pp-test" required type="checkbox" name="test" value="yes"> Confirmo que PayPhone permanece en modo Prueba.</label><button id="pp-submit" type="submit" class="primary full">Registrar e ir a PayPhone TEST</button><button type="submit" formaction="'+ORDERS+'" class="plain full">Registrar pedido TEST sin pagar</button><p class="note">Solo administradores. <a href="/admin/">Entrar al panel</a> si es necesario.</p></form><form id="pp-quote-form" method="post" action="'+ORDERS+'" hidden><input id="pp-quote-cart" type="hidden" name="cart"><input type="hidden" name="quote" value="yes"><label class="delivery-check"><input id="pp-quote-test" required type="checkbox" name="test" value="yes"> Apruebo estos importes de cotización en TEST (solo administrador).</label><button id="pp-quote-submit" type="submit" class="primary full">Emitir cotización TEST</button><p class="note">Los importes de envío y servicios no son tarifas reales. El pago usará el total guardado en el servidor.</p></form><div class="actions"><button id="approve" class="primary">Simular localmente (sin PayPhone)</button><button id="cancel" class="plain">Volver sin pagar</button></div>';
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(script));const digest=btoa(String.fromCharCode(...new Uint8Array(hash)));
- return html.replace(originalDialog,newDialog).replace(/script-src 'sha256-[^']+'/,"script-src 'sha256-"+digest+"'").replace("form-action 'none'","form-action 'self' https://pay.payphonetodoesposible.com").replace("No guarda pedidos ni procesa pagos. No ingreses datos personales.","Guarda únicamente pedidos TEST y no realiza cargos reales. Solo administradores.").replace("<script>"+oldScript+"</script>","<script>"+script+"</script>");
+ return html.replace(originalDialog,newDialog).replace(/script-src 'sha256-[^']+'/,"script-src 'sha256-"+digest+"'").replace("form-action 'none'","form-action 'self' https://pay.payphonetodoesposible.com").replace("No guarda pedidos ni procesa pagos. No ingreses datos personales.","Guarda únicamente pedidos TEST y no realiza cargos reales. Solo administradores.").replace("<script>"+oldScript+"</script>",()=>"<script>"+script+"</script>");
 }
