@@ -67,3 +67,5 @@ export async function payphoneProbe(request,env,fetcher=fetch){
   return out;
  }catch{return page("No se pudo confirmar la prueba","<p>No se ha marcado ningún pago como aprobado. Comprueba el estado en PayPhone antes de volver a intentar.</p><a href=\""+START+"\">Volver</a>",502);}
 }
+
+export {isAdmin,mac,eq,page};
