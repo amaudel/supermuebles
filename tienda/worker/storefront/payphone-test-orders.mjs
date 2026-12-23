@@ -37,7 +37,7 @@ export async function readApprovedQuote(db,id){
 const cityLabel=city=>({"turi":"Retiro en Turi","cuenca":"Envío a Cuenca","quito":"Envío a Quito","guayaquil":"Envío a Guayaquil","otro":"Envío a otra ciudad"})[city]||"Destino de prueba";
 const detailAmounts=row=>'<p>Muebles (IVA incluido): <strong>'+fmt(row.merchandise_cents)+'</strong> · Envío: <strong>'+fmt(row.shipping_cents)+'</strong> · Servicios: <strong>'+fmt(row.services_cents)+'</strong></p><p>Total: <strong>'+fmt(row.total_cents)+'</strong></p>';
 function statusLabel(status){return ({REGISTRADO:"Registrado, sin pago",PAGO_SOLICITADO:"Pago solicitado; conciliación pendiente",PAGO_NO_INICIADO:"PayPhone no inició el pago",PAGO_CONFIRMADO:"Pago TEST confirmado",PAGO_CANCELADO:"Pago TEST cancelado"})[status]||"Por revisar";}
-export async function ordersTest(request,env,getCatalog,calculateCart,calculateQuote){
+export async function ordersTest(request,env,getCatalog,calculateCart,calculateQuote,readSettings){
  const u=new URL(request.url);
  if(u.hostname!==HOST||u.pathname.replace(/\/$/,"")!==ORDERS)return null;
  if(!await isAdmin(request,env))return page("Acceso reservado",'<p>Solo administradores de Supermuebles.</p><a class="btn" href="/admin/">Entrar al panel</a>',401);
@@ -48,7 +48,8 @@ export async function ordersTest(request,env,getCatalog,calculateCart,calculateQ
    if(form.get("test")!=="yes"||typeof raw!=="string"||raw.length>6000)return errorPage("Confirma el ambiente TEST");
    const payload=JSON.parse(raw),catalog=await getCatalog(),isQuote=form.get('quote')==='yes';
    if(isQuote&&!calculateQuote)return errorPage('Cotización no disponible');
-   const price=isQuote?calculateQuote(catalog,payload):calculateCart(catalog,payload);
+   const settings=readSettings?await readSettings(env.DB):undefined;
+   const price=isQuote?calculateQuote(catalog,payload,settings):calculateCart(catalog,payload,settings);
    if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"test-register:"+(request.headers.get("CF-Connecting-IP")||"local")})).success)return errorPage("Espera un momento",429);
    const order=await registerTestOrder(env.DB,catalog,payload,price);
    return new Response(null,{status:303,headers:{Location:ORDERS+(isQuote?"?quoted=":"?registered=")+encodeURIComponent(order.id),"Cache-Control":"no-store","Referrer-Policy":"same-origin"}});
@@ -72,7 +73,7 @@ export async function ordersTest(request,env,getCatalog,calculateCart,calculateQ
    const date=new Intl.DateTimeFormat("es-EC",{timeZone:"America/Guayaquil",dateStyle:"medium",timeStyle:"short"}).format(new Date(row.created_at));
    return '<article style="border-top:1px solid #d9d1c5;padding:16px 0"><small>'+esc(row.id)+'</small><h2 style="font-size:1.3rem;margin:7px 0">'+fmt(row.total_cents)+' · '+esc(row.status==='PAGO_SOLICITADO'&&row.interrupted_at?'Salida de PayPhone · no confirmado':statusLabel(row.status))+'</h2><p>'+esc(date)+' · '+esc(cityLabel(row.delivery_city))+'</p><ul>'+items+ '</ul>'+detailAmounts(row)+ (row.quote_approved?'<p><a href="'+ORDERS+'?quoted='+encodeURIComponent(row.id)+'">Ver cotización TEST</a></p>':'') +'<p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p>'+(row.payment_reference?'<p>Referencia TEST: '+esc(row.payment_reference)+'</p>':'')+(row.provider_transaction_id?'<p>Transacción PayPhone: '+esc(row.provider_transaction_id)+'</p>':'')+'</article>';
   }).join("");
-  return page("Pedidos de prueba",'<p>Base separada por tabla TEST. No aparecen en pedidos reales ni generan cobros. El estado de pago solo cambia cuando PayPhone devuelve una confirmación válida.</p>'+notice+'<p><strong>'+rows.length+' último(s) registro(s)</strong></p>'+(cards||'<p>Todavía no hay pedidos TEST registrados.</p>')+links);
+  return page("Pedidos de prueba",'<p>Base separada por tabla TEST. No aparecen en pedidos reales ni generan cobros. El estado de pago solo cambia cuando PayPhone devuelve una confirmación válida.</p>'+notice+'<p><a class="btn" href="/api/admin/configuracion-entrega">Configurar tarifas y condiciones TEST</a></p><p><strong>'+rows.length+' último(s) registro(s)</strong></p>'+(cards||'<p>Todavía no hay pedidos TEST registrados.</p>')+links);
  }catch{return errorPage("Registro TEST no disponible",503);}
 }
 
