@@ -5,6 +5,18 @@
 <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7"/></symbol>
 </defs></svg>
 __SHARED_HEADER__
+<dialog id="sm-basket" aria-labelledby="sm-basket-title">
+ <div class="basket-heading"><h2 id="sm-basket-title">Tu carrito</h2><button id="sm-close" type="button" class="plain">Cerrar</button></div>
+ <p class="mini muted">Simulación de compra · Sin cobros reales</p>
+ <div id="sm-items"></div>
+ <div class="basket-footer">
+  <div class="row total" role="status" aria-atomic="true"><span>Subtotal</span><strong id="sm-subtotal"></strong></div>
+  <p class="mini muted" id="sm-shipping">Envío estándar gratis. Si necesitas instalación o hay escaleras, la fábrica debe confirmar el valor.</p>
+  <a id="sm-next" class="primary nav-button" href="/pedido/compra-demo">Continuar a la entrega</a>
+  <a class="nav-button" href="/pedido/prueba-milton/carrito">Ver carrito completo</a>
+  <a class="back-link" href="/catalogo">Seguir viendo muebles</a>
+ </div>
+</dialog>
 <div class="notice"><strong>Vista de prueba para Milton.</strong> No guarda pedidos ni procesa pagos. No ingreses datos personales.</div>
 <main>
 <a class="store-return" href="/catalogo">← Volver al catálogo principal</a>

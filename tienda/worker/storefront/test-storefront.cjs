@@ -1,9 +1,21 @@
 const {chromium}=require("playwright"),assert=require("node:assert/strict");
-const host=process.env.ORIGIN||"http://127.0.0.1:16663",base=host+"/pedido/prueba-milton";
-(async()=>{const b=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox",...(!process.env.ORIGIN?["--host-resolver-rules=MAP supermuebles-cuenca.andresdelgado1984.workers.dev 127.0.0.1"]:[])],...(process.env.ORIGIN?{proxy:{server:process.env.HTTPS_PROXY}}:{})});
+const host="http://127.0.0.1:16663",base=host+"/pedido/prueba-milton";
+(async()=>{const b=await chromium.launch({executablePath:process.env.CHROMIUM,args:["--no-sandbox"]});
 try{
-for(const [width,height] of [[390,844],[1440,900]]){
- const p=await b.newPage({ignoreHTTPSErrors:!!process.env.ORIGIN,viewport:{width,height},reducedMotion:"reduce"});p.setDefaultTimeout(12000);
+for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",").map(Number)){
+ if(width===1920&&!process.env.WIDTHS)await new Promise(resolve=>setTimeout(resolve,61000));
+ const height=width<500?844:940;
+ const p=await b.newPage({viewport:{width,height},reducedMotion:"reduce"});p.setDefaultTimeout(6000);
+ // Wrangler emulate the canonical host locally. Keep every network request on loopback.
+ await p.route("**/*",async route=>{
+   const req=route.request();
+   if(!req.url().startsWith(host+"/"))return route.abort();
+   if(req.url()===host+"/api/compra-demo"){
+     const response=await route.fetch({headers:{...req.headers(),origin:"https://supermuebles-cuenca.andresdelgado1984.workers.dev"},maxRedirects:0});
+     return route.fulfill({response});
+   }
+   return route.continue();
+ });
  const errors=[];p.on("pageerror",e=>errors.push(e.message));
  const go=async(path)=>{const r=await p.goto(host+path,{waitUntil:"domcontentloaded"});assert.equal(r.status(),200,path);await p.locator("#sm-demo-cart").waitFor({state:"visible"});};
  await go("/");
@@ -18,28 +30,47 @@ for(const [width,height] of [[390,844],[1440,900]]){
  await go("/comedores");assert.equal(await p.locator("[data-sm-demo-ficha]").count(),3);
  await p.locator("#comedor-gabriela [data-sm-demo-ficha]").click();
  await p.waitForURL(base+"/ficha/comedor-gabriela");
+ const start=Date.now();
  const btn=p.getByRole("button",{name:"Agregar Comedor Gabriela · Tablero de porcelanato",exact:true});
  assert.ok((await btn.innerText()).includes("Agregar"));await btn.click();
+ await p.waitForSelector("#sm-basket[open]");
+ assert.ok((await p.innerText("#sm-items")).includes("porcelanato"));
+ await p.keyboard.press("Escape");
  await go("/dormitorios");await p.getByRole("link",{name:"Carrito de prueba: 1 artículo",exact:true}).waitFor();
  if(width===390){await p.locator(".sm-mobile-menu summary").click();await p.locator(".sm-mobile-menu a[href='/a-medida']").waitFor();await p.keyboard.press("Escape");assert.equal(await p.locator(".sm-mobile-menu").getAttribute("open"),null);}
  await p.locator("#sm-demo-cart").click();await p.waitForURL(base+"/carrito");
- await p.locator("#review").click();await p.waitForURL(base+"/checkout");
- assert.equal(await p.locator("#delivery-options").isVisible(),false);
- assert.ok(await p.locator("#order").isDisabled());
- await p.locator("#delivery-city").selectOption("quito");
- assert.equal(await p.locator("#sector").isVisible(),false);
- await p.locator("#delivery-options > summary").click();await p.locator("#sector").fill("Norte de prueba");
- assert.equal(await p.locator("#rate-panel").isVisible(),false);
- await p.locator("#order").click();await p.locator("#quote-accept").click();
- assert.match(await p.locator("#sim-amount").innerText(),/1.870/);
- await p.keyboard.press("Escape");await p.locator("#payment").waitFor({state:"hidden"});
- assert.equal(await p.evaluate(()=>document.activeElement.id),"pay");
- await p.locator("#edit-order").click();
- assert.equal(await p.locator("#sector").inputValue(),"Norte de prueba");
+ await p.locator("#review").click();await p.waitForURL(host+"/pedido/compra-demo");
+ const elapsed=Date.now()-start;assert.ok(elapsed<60000);
+ await p.selectOption("#city","quito");
+ if(width===360){
+   await p.context().setOffline(true);
+   await p.route("**/api/compra-demo",route=>route.abort(),{times:1});
+   await p.click("#review");await p.waitForSelector("#error");
+   await p.context().setOffline(false);
+ }
+ await p.click("#review");
+ await p.waitForSelector("#accept");
+ assert.match(await p.innerText("#total"),/1[.,]?820/);
+ await p.check("#accept");await p.click("#pay");await p.click("#cancel");
+ assert.equal(await p.isDisabled("#pay"),true);
+ await p.check("#accept");await p.click("#pay");await p.click("#simulate");
+ await p.waitForSelector("#receipt:not([hidden])");
+ assert.match(await p.innerText("#receipt"),/SIN COBRO REAL/);
+ assert.equal(await p.evaluate(()=>window.dataLayer.filter(e=>e.event==="purchase_demo_completed").length),1);
+ await p.reload();await p.waitForSelector("#receipt:not([hidden])");
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ await go("/pedido/prueba-milton/ficha/comedor-gabriela");await btn.click();await p.click("#sm-next");await p.waitForSelector("#city");
+ assert.equal(await p.isVisible("#receipt"),false);
+ await go("/a-medida?modelo=Comedor%20Gabriela#cotizador");
+ const next=()=>p.click("#cotizador [type=submit]");
+ await next();await p.check("#q-unknown");await next();
+ assert.match(await p.inputValue('[name=modelo]'),/Gabriela/i);
+ await next();await next();await next();await next();
+ await p.getByText("DEMO-", {exact:false}).first().waitFor();
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
  assert.deepEqual(errors,[]);
+ console.log(width,elapsed,"ms · compra simulada y cotizador sin medidas OK");
  await p.close();
 }
-console.log("OK: cabecera común, carrito y fichas por categoría, portada/filtros, entrega gradual, foco del pago y borrador en móvil y escritorio");
 }finally{await b.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

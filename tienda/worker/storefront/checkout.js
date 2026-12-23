@@ -15,6 +15,56 @@ const base="/pedido/prueba-milton";
 const slug=name=>name.toLowerCase().replaceAll(" ","-");
 const detailProduct=catalog.findIndex(p=>"ficha/"+slug(p.name)===document.body.dataset.page);
 const detailPage=detailProduct>=0;
+if(detailPage)(window.dataLayer??=[]).push({event:"view_product",environment:"demo"});
+const basket=$("sm-basket");
+function openBasket(){
+ refreshCart();
+ basket.showModal();
+ basket.scrollTop=0;
+}
+$("sm-close").addEventListener("click",()=>basket.close());
+if(detailPage||document.body.dataset.page==="catalogo"){
+ const trigger=$("sm-demo-cart");
+ trigger.setAttribute("aria-haspopup","dialog");
+ trigger.setAttribute("aria-controls",basket.id);
+ trigger.addEventListener("click",e=>{
+  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||!basket.showModal)return;
+  e.preventDefault();openBasket();
+ });
+}
+function eventFor(event,id){
+ try{(window.dataLayer??=[]).push({event,sku:id,environment:"demo"});}catch{}
+}
+function gallery(p){
+ const wrap=node("div",null,"sm-gallery");
+ const zoom=node("dialog");
+ zoom.id="sm-zoom";
+ zoom.setAttribute("aria-label","Vista ampliada de "+p.name);
+ const image=photo(p),enlarged=photo(p);
+ image.src=p.image.replace("-480.webp","-800.webp");
+ image.fetchPriority="high";
+ image.alt="Ambiente de referencia de "+p.name;
+ enlarged.alt=image.alt;
+ const controls=node("div",null,"basket-heading");
+ const magnify=button("Acercar",null,"plain",()=>{
+  const on=enlarged.classList.toggle("magnified");
+  magnify.textContent=on?"Ajustar a pantalla":"Acercar";
+  if(!on)enlarged.parentElement.scrollTo(0,0);
+ });
+ controls.append(magnify,button("Cerrar","Cerrar imagen ampliada","plain",()=>zoom.close()));
+ const surface=node("div",null,"zoom-surface");
+ surface.tabIndex=0;
+ surface.append(enlarged);zoom.append(controls,surface);
+ const open=button(null,"Ampliar foto de "+p.name,"zoom-open",()=>{
+  enlarged.src=p.image.replace("-480.webp",".jpg");
+  zoom.showModal();
+ });
+ open.append(image,node("span","Ampliar foto"));
+ const custom=node("a","Diseñar este modelo a medida","nav-button");
+ custom.href="/a-medida?modelo="+encodeURIComponent(p.name)+"#cotizador";
+ wrap.append(open,custom,zoom);
+ return wrap;
+}
 const storageKey="supermuebles:prueba-milton:carrito:v1";
 const sharedCartKey=storageKey+":compartido";
 const sharedCart=(()=>{try{localStorage.getItem(sharedCartKey);return localStorage;}catch{return null;}})();
@@ -53,6 +103,7 @@ function saveCart(){
  try{
   if(sharedCart)sharedCart.setItem(sharedCartKey,JSON.stringify([...cart]));
   else sessionStorage.setItem(storageKey,JSON.stringify([...cart]));
+  try{sessionStorage.removeItem("supermuebles:compra-demo:receipt:v1");}catch{}
   return true;
  }catch{return false;}
 }
@@ -75,6 +126,7 @@ if(detailPage){
   const info=node("div"),li=node("li");
   info.append(node("div",item.name,"mini"),node("strong",money(item.cents),"price"));
   const add=button(" Agregar","Agregar "+p.name+" · "+item.name,"iconbtn plain",()=>{
+   eventFor("select_variant",id);
    cart=restoreCart();
    const prev=cart.get(id)||0;
    if(prev>=99){feedback.textContent="Máximo de 99 unidades por variante.";return;}
@@ -84,17 +136,19 @@ if(detailPage){
     feedback.textContent="No se pudo guardar el carrito en este navegador.";return;
    }
    writeLocal(resultStorage,null);render();feedback.textContent="Añadido al carrito · "+item.name;
+   eventFor("add_to_cart",id);
+   if(basket.showModal)openBasket();
   },"add");
   li.append(info,add);list.append(li);
  });
  if(p.parts?.length){
   const details=node("details",null,"product-parts"),parts=node("ul");
-  details.append(node("summary","Qué incluye según la ficha"),parts);
+  details.append(node("summary","Piezas de referencia del juego"),parts);
   for(const part of p.parts)parts.append(node("li",part,"mini"));
   details.append(node("p","El precio del juego completo se confirma en una cotización.","note"));data.append(details);
  }
- data.append(feedback,link("Ver carrito","carrito","nav-button"));
- card.append(photo(p),data);$("detail-body").append(card);
+ data.append(node("p","La fábrica confirma la garantía y las condiciones de entrega antes de la compra.","note"),feedback,link("Ver carrito completo","carrito","nav-button"));
+ card.append(gallery(p),data);$("detail-body").append(card);
 }
 const go=path=>window.location.href=base+"/"+path;
 $("step0").replaceChildren(link("1. Catálogo de prueba","catalogo","step-link"));
@@ -214,7 +268,7 @@ function quantity(id,delta,focusId){
  if(!saveCart()){if(old)cart.set(id,old);else cart.delete(id);say("No se pudo guardar el cambio de carrito.");return;}
  writeLocal(resultStorage,null);render();
  const control=focusId?$(focusId):null;if(control&&!control.disabled)control.focus();
- else if(cart.size&&stage===1)$("review").focus();else $("title").focus();
+ else if(basket.open)$("sm-close").focus();else if(cart.size&&stage===1)$("review").focus();else $("title").focus();
  say("Carrito actualizado. Subtotal "+money(amount(cart)));
 }
 function compact(list){
@@ -255,16 +309,22 @@ function render(){
  $("summary-next").disabled=stage===2?!canProceed():!n;
  $("mini-lines").replaceChildren(...(n?compact(list):[node("p","Tu carrito está vacío.","muted")]));
  $("review").disabled=!cart.size;$("order").disabled=!canProceed();$("order").textContent=checkoutCTA;
- if(stage===1){
-  $("lines").replaceChildren(...(list.length?list.map(i=>{
+ if(stage===1||stage===0){
+  const target=stage===1?$("lines"):$("sm-items");
+  $("sm-subtotal").textContent=money(provisional);
+  $("sm-next").hidden=$("sm-shipping").hidden=!n;
+  target.replaceChildren(...(list.length?list.map(i=>{
    const row=node("div",null,"line"),data=node("span");
-   data.append(node("b",i.product),node("div",i.name+" · "+money(i.cents)+" por unidad seleccionada","mini muted"));
+   data.append(node("b",i.product),node("div",i.name+" · "+money(i.cents)+" por unidad","mini muted"));
    const qty=node("div",null,"qty"),label=i.product+" · "+i.name,minusId="qty-minus-"+i.id,plusId="qty-plus-"+i.id;
    const minus=button("−","Restar una unidad de "+label,"plain",()=>quantity(i.id,-1,minusId));minus.id=minusId;
    const q=node("output",String(i.n));q.setAttribute("aria-label","Cantidad de "+label);
    const plus=button("+","Sumar una unidad de "+label,"plain",()=>quantity(i.id,1,plusId));plus.id=plusId;plus.disabled=i.n===99;
    const remove=button(null,"Quitar "+label,"plain",()=>quantity(i.id,0),"trash");
-   qty.append(minus,q,plus,remove);row.append(data,node("strong",money(i.cents*i.n),"money"),qty);return row;
+   const thumb=photo(catalog[Number(i.id.split("-")[0])]);
+   thumb.alt="";
+   thumb.loading="lazy";
+   qty.append(minus,q,plus,remove);row.append(thumb,data,node("strong",money(i.cents*i.n),"money"),qty);return row;
   }):[node("p","Todavía no agregas ningún mueble.","muted")]));
  }
  if(stage===2)$("review-lines").replaceChildren(...compact(list));

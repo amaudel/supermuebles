@@ -5,7 +5,7 @@ css = Path("checkout.css").read_text() + "\n" + Path("storefront.css").read_text
 js = Path("rates.js").read_text() + "\n" + Path("checkout.js").read_text().replace("__PRODUCTS__",Path("products.json").read_text().strip())
 b64 = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
 head = """<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Supermuebles Cuenca | Checkout de prueba para Milton</title>"""
-csp = f"""<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{b64}'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">"""
+csp = f"""<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{b64}'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">"""
 assert all(s not in js for s in ["fetch(", 'XMLHttpRequest','sendBeacon','location.assign','window.open'])
 page = head+csp+"<style>"+css+"</style></head><body data-page=\"catalogo\">"+body+"<script>"+js+"</script></body></html>"
 Path("checkout-live.html").write_text(page)

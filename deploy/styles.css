@@ -1345,7 +1345,12 @@ input, textarea { caret-color: var(--accent); }
   .page-home .hero--fab .hero-copy { width:100%; padding:1.5rem var(--m) 2rem; }
   .page-home .hero.hero--fab :is(.vista-toggle,.sound-toggle) { top:calc(var(--sm-head-h,72px) + clamp(185px,66vw,380px) - 3.5rem); }
   #hero-title { font-size:clamp(2.4rem,9.5vw,4rem); margin:.65rem 0; }
-  #hero-title br { display:none; }
-  #hero-title br + * { margin-left:.2em; }
+  #hero-title br { display:initial; }
   .sm-pitch { max-width:50ch; line-height:1.4; }
+}
+.js #cotizador:empty { min-height:540px; }
+@media(max-width:599px) {
+  .page-catalogo .cats {display:none}
+  .page-catalogo .item figcaption { grid-row:1 }
+  .page-catalogo .item figcaption p { margin-top:.4rem }
 }

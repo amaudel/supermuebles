@@ -111,7 +111,7 @@ li = [item(m, 'catalogo.html') for m in M]
 cat = '''
 <section class="page-head" aria-labelledby="pg-title">
   <h1 class="display" id="pg-title">Catálogo de muebles</h1>
-  <p class="lead">Salas, comedores y dormitorios fabricados en Turi. Filtra por tipo, puestos y acabado, elige el diseño que te gusta y conversa con fábrica para adaptarlo a tu espacio.</p>
+  <p class="lead">Explora los diseños de fábrica por ambiente, número de puestos y acabado.</p>
 </section>
 
 <section class="catalog-wrap" aria-label="Modelos">
