@@ -46,13 +46,13 @@ export async function ordersTest(request,env,getCatalog,calculateCart){
  }
  if(request.method!=="GET")return errorPage("Método no permitido",405);
  try{
-  const q=await env.DB.prepare("SELECT id,created_at,lines_json,total_cents,base_cents,tax_cents,status,payment_reference,provider_transaction_id FROM payphone_test_orders WHERE environment='TEST' ORDER BY created_at DESC LIMIT 50").all();
+  const q=await env.DB.prepare("SELECT id,created_at,lines_json,total_cents,base_cents,tax_cents,status,payment_reference,provider_transaction_id,interrupted_at FROM payphone_test_orders WHERE environment='TEST' ORDER BY created_at DESC LIMIT 50").all();
   const rows=q.results||[],highlight=u.searchParams.get("registered");
   const notice=rows.some(x=>x.id===highlight)?'<p style="color:#176448;font-weight:700">Pedido TEST registrado correctamente.</p>':"";
   const cards=rows.map(row=>{
    const lines=JSON.parse(row.lines_json),items=lines.map(x=>'<li>'+esc(x.qty)+' × '+esc(x.model)+' · '+esc(x.variant)+' — '+fmt(x.line_cents)+'</li>').join("");
    const date=new Intl.DateTimeFormat("es-EC",{timeZone:"America/Guayaquil",dateStyle:"medium",timeStyle:"short"}).format(new Date(row.created_at));
-   return '<article style="border-top:1px solid #d9d1c5;padding:16px 0"><small>'+esc(row.id)+'</small><h2 style="font-size:1.3rem;margin:7px 0">'+fmt(row.total_cents)+' · '+esc(statusLabel(row.status))+'</h2><p>'+esc(date)+' · Retiro en Turi</p><ul>'+items+'</ul><p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p>'+(row.payment_reference?'<p>Referencia TEST: '+esc(row.payment_reference)+'</p>':'')+(row.provider_transaction_id?'<p>Transacción PayPhone: '+esc(row.provider_transaction_id)+'</p>':'')+'</article>';
+   return '<article style="border-top:1px solid #d9d1c5;padding:16px 0"><small>'+esc(row.id)+'</small><h2 style="font-size:1.3rem;margin:7px 0">'+fmt(row.total_cents)+' · '+esc(row.status==='PAGO_SOLICITADO'&&row.interrupted_at?'Salida de PayPhone · no confirmado':statusLabel(row.status))+'</h2><p>'+esc(date)+' · Retiro en Turi</p><ul>'+items+'</ul><p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p>'+(row.payment_reference?'<p>Referencia TEST: '+esc(row.payment_reference)+'</p>':'')+(row.provider_transaction_id?'<p>Transacción PayPhone: '+esc(row.provider_transaction_id)+'</p>':'')+'</article>';
   }).join("");
   return page("Pedidos de prueba",'<p>Base separada por tabla TEST. No aparecen en pedidos reales ni generan cobros. El estado de pago solo cambia cuando PayPhone devuelve una confirmación válida.</p>'+notice+'<p><strong>'+rows.length+' último(s) registro(s)</strong></p>'+(cards||'<p>Todavía no hay pedidos TEST registrados.</p>')+links);
  }catch{return errorPage("Registro TEST no disponible",503);}
@@ -60,7 +60,7 @@ export async function ordersTest(request,env,getCatalog,calculateCart){
 
 export async function readTestPayment(db,tx){
  if(!/^CART[a-f0-9]{24}$/.test(tx))return null;
- return await db.prepare("SELECT id,total_cents,status,payment_reference,provider_transaction_id FROM payphone_test_orders WHERE payment_reference=? AND environment='TEST'").bind(tx).first();
+ return await db.prepare("SELECT id,total_cents,status,payment_reference,provider_transaction_id,interrupted_at FROM payphone_test_orders WHERE payment_reference=? AND environment='TEST'").bind(tx).first();
 }
 export async function beginTestConfirmation(db,tx,total,providerID){
  if(!Number.isSafeInteger(providerID)||providerID<=0)return false;
@@ -74,4 +74,10 @@ export async function finishTestPayment(db,tx,total,providerID,result){
  const row=await readTestPayment(db,tx);
  if(!row||row.total_cents!==total||row.provider_transaction_id!==providerID||row.status!==target)throw Error("Confirmación de pedido no registrada");
  return row;
+}
+
+export async function noteTestInterruption(db,tx,total){
+ const when=new Date().toISOString();
+ await db.prepare("UPDATE payphone_test_orders SET interrupted_at=COALESCE(interrupted_at,?),updated_at=? WHERE payment_reference=? AND total_cents=? AND environment='TEST' AND status='PAGO_SOLICITADO'").bind(when,when,tx,total).run();
+ return await readTestPayment(db,tx);
 }
