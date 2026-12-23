@@ -1,6 +1,6 @@
 # Súper Muebles Cuenca
 
-Sitio web de Supermuebles Cuenca, fábrica de muebles en Turi, Cuenca. Es un sitio estático: HTML, CSS y JavaScript sin dependencias.
+Sitio web de Supermuebles Cuenca, fábrica de muebles en Turi, Cuenca. HTML, CSS y JavaScript generados con Python y servidos por Cloudflare Workers. Ver [auditoría y guía de pruebas](docs/COMERCIO-TEST.md).
 
 ## Cómo está organizado
 
@@ -13,8 +13,8 @@ Sitio web de Supermuebles Cuenca, fábrica de muebles en Turi, Cuenca. Es un sit
 | `TIENDA-DISENO.md` | Diseño de la tienda online. |
 | `tienda/` | Worker de la tienda (carrito, pedidos, panel `/admin/`, comprobantes) y de las fichas del dueño, con su base D1 y pruebas. Ver `RAMA-TIENDA.md`. |
 | `resenas/` | Panel de reseñas: pide reseñas de Google a quienes recibieron su mueble. Los pedidos entregados llegan solos. Ver `resenas/README.md`. |
-| `wrangler.jsonc` | Configuración del sitio en vivo en Cloudflare (sin base de datos: la tienda queda apagada y sus páginas dan 404). |
-| `wrangler.tienda.jsonc` | Configuración de la tienda de pruebas (con base de datos, buckets y vínculo a reseñas). |
+| `wrangler.jsonc` | Entrada PayPhone y Worker con D1, R2 y reseñas. |
+| `wrangler.tienda.jsonc` | Configuración histórica. Comparte D1 remota con el sitio. Usar solo en local. |
 
 ## Construir el sitio
 
@@ -27,13 +27,9 @@ python build.py
 
 Los estilos (`deploy/styles.css`) y el JavaScript (`deploy/main.js`) se editan directamente en `deploy/`.
 
-## Publicar
+## Verificar antes de publicar
 
-El sitio vive en **Cloudflare** (Worker `supermuebles-cuenca`, que sirve `deploy/` y la API de fichas). Se publica desde la raíz:
-
-```bash
-npx wrangler@latest deploy
-```
+Ejecutar `(cd tienda && npm ci)` y `bash tienda/scripts/verificar-build.sh` desde la raíz. La compilación local incluye el retorno PayPhone y el Worker original. No publicar desde esta rama ni ejecutar migraciones remotas. Revisar el plan de reversión antes de cualquier cambio externo.
 
 La dirección pública sale de `SITE` en `site-src/config.py` (hoy la de `workers.dev`). Al cambiarla, correr `make_catalog.py` y `build.py` y volver a publicar. Las páginas se sirven sin extensión (`/catalogo`, no `/catalogo.html`); Cloudflare redirige las direcciones con `.html`.
 

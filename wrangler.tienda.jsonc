@@ -1,5 +1,6 @@
+// ATENCIÓN. La D1 remota coincide con producción. Esta configuración histórica solo debe usarse en local.
 // Configuración SOLO para la rama `tienda` (carrito, pedidos y panel).
-// Publica en un Worker de pruebas aparte, con sus propios bucket y base de datos.
+// Los nombres de recursos de prueba no garantizan aislamiento.
 // Nunca toca el Worker `supermuebles-cuenca` ni el bucket de fichas reales.
 // La configuración del sitio en vivo sigue en wrangler.jsonc y no se usa desde esta rama.
 {
