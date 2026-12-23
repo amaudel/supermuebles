@@ -24,6 +24,9 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  assert.equal(await p.locator(".sm-header .sm-logo use").getAttribute("href"),"/img/logo.svg#logo");
  await go("/catalogo");
  assert.equal(await p.locator("[data-sm-demo-ficha]").count(),7);
+ assert.equal(await p.locator("#catalog li.item").count(),19);
+ assert.equal(await p.locator(".item-agregar").count(),0);
+ assert.equal(await p.locator(".sm-tailor").count(),19);
  assert.equal(await p.getByText("Solo cotización",{exact:true}).count(),12);
  if(width===390)assert.ok((await p.locator("#catalog li").first().boundingBox()).y<650);
  await go("/salas");assert.equal(await p.locator("[data-sm-demo-ficha]").count(),4);

@@ -53,6 +53,9 @@ export function withStorefront(original,{html,header,css,cart}) {
    .on("head",{element(e){e.append('<link rel="stylesheet" href="'+base+'/interfaz.css"><script defer src="'+base+'/interfaz.js"></script>',raw);}})
    .on("header#top",{element(e){e.replace(header,raw);}});
   if(catalogRoutes.has(path)){
+   // El catálogo de la demo usa solo el snapshot TEST. Evita un segundo carrito y precios de la API histórica.
+   rw.on('script[src="tienda.js"]',{element(e){e.remove();}});
+   rw.on('li.item .item-cta a[href*="adaptarlo"]',{element(e){e.remove();}});
    rw.on("section.catalog-wrap",{element(e){e.prepend('<p id="sm-demo-entry" class="sm-catalog-info"><strong>Compra de prueba.</strong> Los precios son de simulación. Para confirmar el valor de un mueble, pide una cotización.</p>',raw);}});
    rw.on("li.item[id]",{element(e){
     const id=e.getAttribute("id"),slug=models[id];
