@@ -49,7 +49,7 @@ export async function payphoneProbe(request,env,fetcher=fetch){
    const payURL=result.card||result.phone;
    // A top-level browser navigation from our domain, not an iframe.
    return new Response(null,{status:303,headers:{...H,Location:payURL,"Set-Cookie":signedCookie(state)}});
-  }catch{return page("PayPhone no inició la prueba","<p>Comprueba que la aplicación WEB esté en modo Prueba, que el dominio y la URL de respuesta coincidan, y que las credenciales sean correctas.</p><a href=\""+START+"\">Volver a intentar</a>",502);}
+  }catch(e){const safe = /^PayPhone rechazó la solicitud \(HTTP [1-5]\d{2}( · código \d{1,6})?\)$/.test(e?.message||"") || ["PayPhone no respondió","Respuesta de PayPhone inválida","No existe un enlace de pago seguro","Prueba no configurada","Total inválido"].includes(e?.message) ? e.message : "Error interno al iniciar la prueba"; return page("PayPhone no inició la prueba","<p><strong>"+safe+"</strong></p><p>Comprueba que la aplicación WEB esté en modo Prueba, que el dominio y la URL de respuesta coincidan, y que las credenciales sean correctas.</p><a href=\""+START+"\">Volver a intentar</a>",502);}
  }
  if(request.method==="HEAD")return new Response(null,{status:200,headers:H});
  if(request.method!=="GET")return page("Método no permitido","",405);
