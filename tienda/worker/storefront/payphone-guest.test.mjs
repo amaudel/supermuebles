@@ -14,12 +14,12 @@ const provider=async(url,opt)=>{calls++;const p=JSON.parse(opt.body);if(url.ends
 const req=(path,body,cookie="",o=origin)=>new Request(origin+path,{method:body?"POST":"GET",headers:{cookie,origin:o},...(body?{body:new URLSearchParams(body)}:{})});
 const run=(path,body,cookie="",o=origin,fetcher=provider)=>guestCheckout(req(path,body,cookie,o),env,get,fetcher);
 async function invite(){const res=await run(ADMIN_GUEST,{action:"invite",test:"yes"},admin);assert.equal(res.status,200);const h=await res.text(),code=h.match(/#([0-9a-f]{64})/)[1],id=sqlite.prepare("SELECT id FROM payphone_guest_test ORDER BY rowid DESC LIMIT 1").get().id;const entry=await run(GUEST,{action:"enter",token:code});assert.equal(entry.status,303);assert.match(entry.headers.get("Set-Cookie"),/HttpOnly; SameSite=Lax/);return {id,code,cookie:entry.headers.get("Set-Cookie").split(";")[0]};}
-test("guest cannot enter admin, unknown code or submit without invitation",async()=>{assert.equal((await run(ADMIN_GUEST)).status,401);assert.equal((await run(GUEST,{action:"enter",token:"a".repeat(64)})).status,401);assert.equal((await run(GUEST,{action:"request",test:"yes",city:"retiro","q_5-1":"1"})).status,401);assert.equal((await run(GUEST,{action:"enter",token:"a".repeat(64)},"","https://evil.invalid")).status,403);assert.match(await (await run(GUEST)).text(),/script-src|invitación/);assert.equal(calls,0);});
+test("guest cannot enter admin, unknown code or submit without invitation",async()=>{assert.equal((await run(ADMIN_GUEST)).status,401);assert.equal((await run(GUEST,{action:"enter",token:"a".repeat(64)})).status,401);assert.equal((await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"retiro","q_5-1":"1"})).status,401);assert.equal((await run(GUEST,{action:"enter",token:"a".repeat(64)},"","https://evil.invalid")).status,403);assert.match(await (await run(GUEST)).text(),/script-src|invitación/);assert.equal(calls,0);});
 test("invite, guest request manual shipping, admin approval, amount lock, valid provider payment and receipt",async()=>{
  const a=await invite();assert.notEqual(sqlite.prepare("SELECT token_hash FROM payphone_guest_test WHERE id=?").get(a.id).token_hash,a.code);
  const form=await run(GUEST,null,a.cookie);assert.match(await form.text(),/Elige tus muebles/);
- assert.equal((await run(GUEST,{action:"request",test:"yes",city:"guayaquil",service:"puerta","q_4-1":"1"},a.cookie)).status,400);
- const r=await run(GUEST,{action:"request",test:"yes",city:"guayaquil",service:"puerta","q_5-1":"1"},a.cookie);assert.equal(r.status,303);
+ assert.equal((await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"guayaquil",service:"puerta","q_4-1":"1"},a.cookie)).status,400);
+ const r=await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"guayaquil",service:"puerta","q_5-1":"1"},a.cookie);assert.equal(r.status,303);
  const p=await run(GUEST,null,a.cookie);assert.match(await p.text(),/Solicitud recibida/);
  assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie)).status,409);
  assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:a.id,shipping:"50",services:"0"},a.cookie)).status,401);
@@ -38,14 +38,14 @@ test("invite, guest request manual shipping, admin approval, amount lock, valid 
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
 });
 test("pickup automatically quotes, expired/revoked invitations denied",async()=>{
- const a=await invite();const r=await run(GUEST,{action:"request",test:"yes",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);assert.equal(r.status,303);assert.match(await (await run(GUEST,null,a.cookie)).text(),/180.00 USD/);
+ const a=await invite();const r=await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);assert.equal(r.status,303);assert.match(await (await run(GUEST,null,a.cookie)).text(),/180.00 USD/);
  assert.equal((await run(ADMIN_GUEST,{action:"revoke",test:"yes",id:a.id},admin)).status,303);
  assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie)).status,401);
  const b=await invite();sqlite.prepare("UPDATE payphone_guest_test SET expires_at=0 WHERE id=?").run(b.id);
  assert.equal((await run(GUEST,{action:"enter",token:b.code})).status,401);
 });
 test("cancellation return is authenticated, preserves pending state, and cannot duplicate payment",async()=>{
- const a=await invite();await run(GUEST,{action:"request",test:"yes",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);
+ const a=await invite();await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);
  let cancel,remoteTx,prepared=0;
  const mocked=async(url,opt)=>{prepared++;const p=JSON.parse(opt.body);remoteTx=p.clientTransactionId;cancel=p.cancellationUrl;return Response.json({paymentId:"fake",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=cancel"});};
  assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,mocked)).status,303);
@@ -63,10 +63,39 @@ test("cancellation return is authenticated, preserves pending state, and cannot 
  assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,mocked)).status,409);assert.equal(prepared,1);
 });
 test("provider-confirmed cancellation and forged mismatch are not approved",async()=>{
- const a=await invite();await run(GUEST,{action:"request",test:"yes",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);
+ const a=await invite();await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);
  let ref;
  const cancel=async(url,opt)=>{const p=JSON.parse(opt.body);if(url.endsWith("/Prepare")){ref=p.clientTransactionId;return Response.json({paymentId:"fake",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=cancel"});}return Response.json({transactionId:p.id,clientTransactionId:ref,statusCode:2,transactionStatus:"Canceled"});};
  await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,cancel);
  const ret="/pago/resultado?id=234&clientTransactionId="+ref;assert.equal((await run(ret,null,a.cookie,origin,cancel)).status,303);
  assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(a.id).status,"PAGO_CANCELADO");assert.match(await (await run(GUEST,null,a.cookie)).text(),/Pago TEST cancelado/);
+});
+test("fictitious delivery profiles only; fulfillment advances in order and only after verified payment",async()=>{
+ const a=await invite();
+ assert.equal((await run(GUEST,{action:"request",test:"yes",profile:"real-person",address:"domicilio1",city:"guayaquil",service:"puerta","q_5-1":"1"},a.cookie)).status,400);
+ const request={action:"request",test:"yes",profile:"demo2",address:"domicilio2",city:"guayaquil",service:"puerta","q_5-1":"1"};
+ assert.equal((await run(GUEST,request,a.cookie)).status,303);
+ const row=sqlite.prepare("SELECT delivery_json FROM payphone_guest_test WHERE id=?").get(a.id);assert.match(row.delivery_json,/cliente02@example.invalid/);assert.match(row.delivery_json,/Domicilio ficticio B/);
+ assert.match(await (await run(GUEST,null,a.cookie)).text(),/Domicilio ficticio B/);
+ const track=(stage,expected)=>({action:"track",id:a.id,stage,expected,test:"yes"});
+ assert.equal((await run(ADMIN_GUEST,track("EN_PREPARACION","0"),admin)).status,400);
+ assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:a.id,shipping:"50",services:"0"},admin)).status,303);
+ let ref,calls=0;
+ const verified=async(url,opt)=>{calls++;const data=JSON.parse(opt.body);if(url.endsWith("/Prepare")){ref=data.clientTransactionId;assert.equal(data.amount,23000);return Response.json({paymentId:"fake",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"});}return Response.json({transactionId:data.id,clientTransactionId:ref,amount:23000,currency:"USD",statusCode:3,transactionStatus:"Approved"});};
+ await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,verified);assert.equal((await run("/pago/resultado?id=987&clientTransactionId="+ref,null,a.cookie,origin,verified)).status,303);assert.equal(calls,2);
+ assert.equal((await run(ADMIN_GUEST,track("EN_PREPARACION","0"),a.cookie)).status,401);
+ assert.equal((await run(ADMIN_GUEST,track("ENTREGADO","0"),admin)).status,400);
+ assert.equal((await run(ADMIN_GUEST,track("EN_PREPARACION","0"),admin)).status,303);
+ assert.equal((await run(ADMIN_GUEST,track("EN_PREPARACION","0"),admin)).status,400);
+ assert.match(await (await run(GUEST,null,a.cookie)).text(),/Estado actual: <strong>En preparación/);
+ assert.equal((await run(ADMIN_GUEST,track("LISTO_RETIRO","1"),admin)).status,400);
+ assert.equal((await run(ADMIN_GUEST,track("EN_RUTA","1"),admin)).status,303);
+ assert.equal((await run(ADMIN_GUEST,track("ENTREGADO","2"),admin)).status,303);
+ assert.match(await (await run(GUEST,null,a.cookie)).text(),/Estado actual: <strong>Entregado/);
+ assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(a.id).status,"PAGO_CONFIRMADO");
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM payphone_guest_test_fulfillment WHERE guest_id=?").get(a.id).n,3);
+ // Confirmed purchase can be revisited after invitation expires; still no privileged access.
+ sqlite.prepare("UPDATE payphone_guest_test SET expires_at=? WHERE id=?").run(Math.floor(Date.now()/1000)-1,a.id);
+ assert.equal((await run(GUEST,{action:"enter",token:a.code})).status,303);
+ assert.equal((await run(ADMIN_GUEST,null,a.cookie)).status,401);
 });
