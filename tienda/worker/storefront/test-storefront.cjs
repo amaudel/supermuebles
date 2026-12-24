@@ -45,8 +45,8 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.keyboard.press("Escape");
  await go("/dormitorios");await p.getByRole("link",{name:"Carrito de prueba: 1 artículo",exact:true}).waitFor();
  if(width===390){await p.locator(".sm-mobile-menu summary").click();await p.locator(".sm-mobile-menu a[href='/a-medida']").waitFor();await p.keyboard.press("Escape");assert.equal(await p.locator(".sm-mobile-menu").getAttribute("open"),null);}
- await p.locator("#sm-demo-cart").click();await p.waitForURL(base+"/carrito");
- await p.locator("#review").click();await p.waitForURL(host+"/pedido/compra-demo");
+ await p.locator("#sm-demo-cart").click();await p.waitForURL(host+"/pedido/compra-demo");
+ await p.locator("#cart-next").click();await p.waitForSelector("#city");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
  await p.selectOption("#city","quito");
  for(const action of ["#privacy-close","Escape","#privacy-back"]){
@@ -66,19 +66,18 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  }
  await p.click("#review");
  await p.waitForSelector("#accept");
- assert.match(await p.innerText("#total"),/1[.,]?820/);
- await p.check("#accept");await p.click("#pay");
+ assert.match(await p.innerText("#payment-total"),/1[.,]?820/);
+ await p.check("#accept");
  assert.ok(await p.getByRole("button",{name:"Pagar con PayPhone TEST",exact:true}).isVisible());
  const rejected=p.waitForResponse(r=>r.url()===host+"/api/compra-demo/payphone"&&r.status()===429);
  await p.click("#payphone-test");await rejected;
  await p.waitForSelector("#error:not([hidden])");
  assert.match(await p.innerText("#error"),/límite de pruebas automáticas/);
- assert.match(await p.innerText("#total"),/1[.,]?820/);
+ assert.match(await p.innerText("#payment-total"),/1[.,]?820/);
  assert.equal(await p.isVisible("#stage3"),true);
- assert.ok(await p.isVisible("#simulate"));
- await p.click("#cancel");
- assert.equal(await p.isDisabled("#pay"),true);
- await p.check("#accept");await p.click("#pay");await p.click("#simulate");
+ assert.ok(await p.isVisible(".tools-test"));
+ await p.click("#edit");await p.click("#review");await p.waitForSelector("#accept");assert.equal(await p.isDisabled("#payphone-test"),true);
+ await p.check("#accept");await p.locator(".tools-test summary").click();await p.click("#simulate");
  await p.waitForSelector("#receipt:not([hidden])");
  assert.match(await p.innerText("#receipt"),/SIN COBRO REAL/);
  const printButton=p.getByRole("button",{name:"Imprimir o guardar comprobante",exact:true});
