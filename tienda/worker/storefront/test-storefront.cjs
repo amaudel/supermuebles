@@ -52,7 +52,7 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.locator("#continue-shopping").click();await p.waitForURL(host+"/catalogo");
  await p.locator("#comedor-gabriela [data-sm-demo-ficha]").click();await p.waitForURL(base+"/ficha/comedor-gabriela");
  await p.getByRole("button",{name:"Agregar Comedor Gabriela · Sillas laterales",exact:true}).click();await p.waitForSelector("#sm-basket[open]");await p.keyboard.press("Escape");
- await p.locator("#sm-demo-cart").click();await p.waitForURL(host+"/pedido/compra-demo");
+ await p.getByRole("link",{name:"Ver carrito completo",exact:true}).click();await p.waitForURL(host+"/pedido/compra-demo");
  const original=JSON.parse(originalCart),updated=JSON.parse(await p.evaluate(()=>localStorage.getItem("supermuebles:prueba-milton:carrito:v1:compartido")));
  assert.deepEqual(updated[0],original[0]);assert.equal(updated.length,2);assert.notEqual(updated[1][0],original[0][0]);
  await p.locator("#cart .item").last().getByRole("button",{name:/Quitar/}).click();
