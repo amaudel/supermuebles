@@ -33,3 +33,5 @@ Prueba privada PayPhone (23 dic 2026)
 - Pruebas con un proveedor simulado: importe, sesión automática/cookie, límite global, doble envío, origen ajeno, cotización modificada, entrega especial y respuesta validada. No se usan credenciales reales durante las pruebas automatizadas.
 
 Las sesiones automáticas se crean únicamente tras validar la cotización y el consentimiento. El límite se ejecuta en una inserción atómica en D1; los reintentos de la misma sesión no consumen otra cuota. Se bloquea expresamente el modo de producción. No usar tarjetas reales.
+
+La página del checkout envía exclusivamente el origen HTTPS (sin ruta ni parámetros) a PayPhone mediante `Referrer-Policy: origin`, conforme a https://docs.payphone.app/boton-de-pago. Mantener la política anterior `same-origin` impediría validar el dominio al salir de la tienda. Abrir la tienda en una pestaña normal de Chrome u otro navegador; no copiar directamente la URL de la pasarela ni abrirla dentro de una webview. La confirmación sigue siendo exclusivamente del servidor.
