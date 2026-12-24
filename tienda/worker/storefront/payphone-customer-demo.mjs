@@ -80,8 +80,9 @@ const CSS=`
 #payment-total{font-weight:750;font-size:1.12rem}
 .private-test{border-top:1px solid var(--line);margin-top:16px;padding:16px 0 8px}
 .private-test h3{font-size:1.08rem;margin:0}
-#payphone-test{display:block;width:100%;text-align:center;border-radius:10px;padding:12px}
-#payphone-test:hover{background:#833724;color:white}
+/* Payphone orange 500 / 600, from payphone.app. Dark text maintains AA contrast. */
+#payphone-test{display:block;width:100%;text-align:center;border-radius:10px;padding:12px;background:#fe541d;color:#14100d}
+#payphone-test:hover:not(:disabled){background:#f03406;color:#14100d}
 
 body:has(#privacy-dialog[open]){overflow:hidden}
 #privacy-dialog{width:min(92vw,640px);max-height:82dvh;overflow:auto;overscroll-behavior:contain;border:0;border-radius:16px;background:white;color:var(--ink);padding:0 20px 20px;margin:auto;text-align:left}
