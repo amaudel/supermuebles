@@ -10,7 +10,7 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.route("**/*",async route=>{
    const req=route.request();
    if(!req.url().startsWith(host+"/"))return route.abort();
-   if(req.url()===host+"/api/compra-demo"){
+   if([host+"/api/compra-demo",host+"/api/compra-demo/payphone"].includes(req.url())){
      const response=await route.fetch({headers:{...req.headers(),origin:"https://supermuebles-cuenca.andresdelgado1984.workers.dev"},maxRedirects:0});
      return route.fulfill({response});
    }
@@ -45,6 +45,15 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.locator("#review").click();await p.waitForURL(host+"/pedido/compra-demo");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
  await p.selectOption("#city","quito");
+ for(const action of ["#privacy-close","Escape","#privacy-back"]){
+   await p.click("#privacy-open");
+   await p.waitForSelector("#privacy-body .legal");
+   assert.equal(await p.evaluate(()=>document.activeElement.id),"privacy-close");
+   if(action==="Escape")await p.keyboard.press("Escape");else await p.click(action);
+   await p.waitForSelector("#privacy-dialog",{state:"hidden"});
+   assert.equal(await p.inputValue("#city"),"quito");
+   assert.equal(await p.evaluate(()=>document.activeElement.id),"privacy-open");
+ }
  if(width===360){
    await p.context().setOffline(true);
    await p.route("**/api/compra-demo",route=>route.abort(),{times:1});
@@ -54,11 +63,28 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.click("#review");
  await p.waitForSelector("#accept");
  assert.match(await p.innerText("#total"),/1[.,]?820/);
- await p.check("#accept");await p.click("#pay");await p.click("#cancel");
+ await p.check("#accept");await p.click("#pay");
+ assert.ok(await p.getByRole("button",{name:"Pagar con PayPhone TEST",exact:true}).isVisible());
+ const rejected=p.waitForResponse(r=>r.url()===host+"/api/compra-demo/payphone"&&r.status()===401);
+ await p.click("#payphone-test");await rejected;
+ await p.waitForSelector("#error:not([hidden])");
+ assert.match(await p.innerText("#error"),/invitación TEST válida/);
+ assert.match(await p.innerText("#total"),/1[.,]?820/);
+ assert.equal(await p.isVisible("#stage3"),true);
+ assert.ok(await p.isVisible("#simulate"));
+ await p.click("#cancel");
  assert.equal(await p.isDisabled("#pay"),true);
  await p.check("#accept");await p.click("#pay");await p.click("#simulate");
  await p.waitForSelector("#receipt:not([hidden])");
  assert.match(await p.innerText("#receipt"),/SIN COBRO REAL/);
+ const printButton=p.getByRole("button",{name:"Imprimir o guardar comprobante",exact:true});
+ assert.ok(await printButton.locator('svg[aria-hidden="true"]').isVisible());
+ await p.evaluate(()=>{window.print=()=>{window.printCalled=true}});
+ await printButton.click();
+ assert.equal(await p.evaluate(()=>window.printCalled),true);
+ await p.emulateMedia({media:"print"});
+ assert.equal(await printButton.isVisible(),false);
+ await p.emulateMedia({media:"screen"});
  assert.equal(await p.evaluate(()=>window.dataLayer.filter(e=>e.event==="purchase_demo_completed").length),1);
  await p.reload();await p.waitForSelector("#receipt:not([hidden])");
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {createHmac} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {guestCheckout,GUEST,ADMIN_GUEST} from "./payphone-guest.mjs";
+import {guestCheckout,GUEST,ADMIN_GUEST,INTEGRATED} from "./payphone-guest.mjs";
 import {extractCatalog} from "./payphone-cart.mjs";
 const sqlite=new DatabaseSync(":memory:");sqlite.exec("CREATE TABLE admin_users(id TEXT,email TEXT,active INTEGER,role TEXT DEFAULT 'admin'); INSERT INTO admin_users(id,email,active) VALUES('a','fake@example.invalid',1); CREATE TABLE orders(id TEXT);");
 const db={prepare(sql){const st=sqlite.prepare(sql);const ops=(...args)=>({async first(){return st.get(...args)||null},async run(){return {meta:st.run(...args)}},async all(){return{results:st.all(...args)}}});return {...ops(),bind:ops};}};
@@ -108,4 +108,34 @@ test("free delivery is automatic for standard online orders and enforced for spe
  assert.equal((await run(GUEST,data,a.cookie)).status,303);assert.match(await (await run(GUEST,null,a.cookie)).text(),/Total \$180.00 USD/);
  const b=await invite();assert.equal((await run(GUEST,{...data,special:"yes"},b.cookie)).status,303);assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:b.id,shipping:"50",services:"0"},admin)).status,400);assert.equal((await run(ADMIN_GUEST,{action:"approve",test:"yes",id:b.id,shipping:"0",services:"0"},admin)).status,303);
  assert.match(await (await run(GUEST,null,b.cookie)).text(),/Total \$180.00 USD/);
+});
+
+// All requests use an in-memory database and an injected provider, never PayPhone.
+test("integrated checkout carries the exact cart, requires invitation and consent, rejects stale terms and locks payment",async()=>{
+ const {customerDemo,DEMO_API}=await import("./payphone-customer-demo.mjs");
+ const p={action:"quote",items:[["5-1",2]],city:"guayaquil",service:"puerta",access:"planta",profile:"demo2",address:"domicilio2",custom:false};
+ const quoteRequest=()=>new Request(origin+DEMO_API,{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(p)});
+ const quote=await (await customerDemo(quoteRequest(),env,get)).json();assert.equal(quote.total,36000);
+ const cart={...p,action:"simulate",quote:quote.quote,consent:true};
+ const a=await invite(),b=await invite();
+ let prepared=0,ref;
+ const mock=async(url,opt)=>{const d=JSON.parse(opt.body);if(url.endsWith("/Prepare")){prepared++;ref=d.clientTransactionId;assert.equal(d.amount,36000);assert.equal(d.amountWithTax+d.tax+d.amountWithoutTax,36000);return Response.json({paymentId:"mock",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"});}return Response.json({transactionId:d.id,clientTransactionId:ref,amount:36000,currency:"USD",statusCode:3,transactionStatus:"Approved"});};
+ const go=(input,cookie="",o=origin)=>guestCheckout(new Request(origin+INTEGRATED,{method:"POST",headers:{cookie,origin:o,"Content-Type":"application/json"},body:JSON.stringify(input)}),env,get,mock);
+ assert.equal((await go({code:"",cart})).status,401);
+ assert.equal((await go({code:"0".repeat(64),cart})).status,401);
+ assert.equal((await go({code:a.code,cart}, "", "https://evil.invalid")).status,403);
+ assert.equal((await go({code:a.code,cart:{...cart,consent:false}})).status,400);
+ assert.equal((await go({code:a.code,cart:{...cart,items:[["5-1",1]]}})).status,409);
+ assert.equal((await go({code:a.code,cart:{...cart,access:"escaleras"}})).status,409);
+ assert.equal((await go({code:a.code,cart:{...cart,total:1}})).status,400);
+ assert.equal(prepared,0);assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(a.id).status,"INVITADO");
+ const r=await go({code:a.code,cart});assert.equal(r.status,200);assert.match((await r.json()).next,/^https:\/\/pay.payphonetodoesposible.com\//);assert.match(r.headers.get("Set-Cookie"),/HttpOnly; SameSite=Lax/);
+ const row=sqlite.prepare("SELECT * FROM payphone_guest_test WHERE id=?").get(a.id);assert.equal(row.total_cents,36000);assert.equal(row.shipping_cents,0);assert.equal(row.status,"PAGO_SOLICITADO");assert.equal(JSON.parse(row.lines_json)[0].qty,2);assert.match(row.delivery_json,/cliente02@example.invalid/);
+ const duplicate=await go({code:a.code,cart});assert.equal((await duplicate.json()).next,GUEST);assert.equal(prepared,1);
+ assert.equal((await run("/pago/resultado?id=432&clientTransactionId="+ref,null,b.cookie,origin,mock)).status,400);
+ assert.equal((await run("/pago/resultado?id=432&clientTransactionId="+ref,null,a.cookie,origin,mock)).status,303);
+ assert.match(await (await run(GUEST,null,a.cookie)).text(),/Compra TEST confirmada/);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+ // The invitation cookie works without copying the code into the checkout.
+ const c=await invite();const start=await go({code:"",cart},c.cookie);assert.equal(start.status,200);assert.equal(prepared,2);
 });
