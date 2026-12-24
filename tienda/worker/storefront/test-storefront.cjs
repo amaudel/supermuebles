@@ -46,6 +46,17 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await go("/dormitorios");await p.getByRole("link",{name:"Carrito de prueba: 1 artículo",exact:true}).waitFor();
  if(width===390){await p.locator(".sm-mobile-menu summary").click();await p.locator(".sm-mobile-menu a[href='/a-medida']").waitFor();await p.keyboard.press("Escape");assert.equal(await p.locator(".sm-mobile-menu").getAttribute("open"),null);}
  await p.locator("#sm-demo-cart").click();await p.waitForURL(host+"/pedido/compra-demo");
+ // Additional furniture must be selected in the catalog, not by a cart dropdown.
+ assert.equal(await p.locator("#additem,#add,.more-items").count(),0);
+ const originalCart=await p.evaluate(()=>localStorage.getItem("supermuebles:prueba-milton:carrito:v1:compartido"));
+ await p.locator("#continue-shopping").click();await p.waitForURL(host+"/catalogo");
+ await p.locator("#comedor-gabriela [data-sm-demo-ficha]").click();await p.waitForURL(base+"/ficha/comedor-gabriela");
+ await p.getByRole("button",{name:"Agregar Comedor Gabriela · Sillas laterales",exact:true}).click();await p.waitForSelector("#sm-basket[open]");await p.keyboard.press("Escape");
+ await p.locator("#sm-demo-cart").click();await p.waitForURL(host+"/pedido/compra-demo");
+ const original=JSON.parse(originalCart),updated=JSON.parse(await p.evaluate(()=>localStorage.getItem("supermuebles:prueba-milton:carrito:v1:compartido")));
+ assert.deepEqual(updated[0],original[0]);assert.equal(updated.length,2);assert.notEqual(updated[1][0],original[0][0]);
+ await p.locator("#cart .item").last().getByRole("button",{name:/Quitar/}).click();
+ assert.equal(await p.evaluate(()=>localStorage.getItem("supermuebles:prueba-milton:carrito:v1:compartido")),originalCart);
  await p.locator("#cart-next").click();await p.waitForSelector("#city");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
  await p.selectOption("#city","quito");
