@@ -10,7 +10,11 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.route("**/*",async route=>{
    const req=route.request();
    if(!req.url().startsWith(host+"/"))return route.abort();
-   if([host+"/api/compra-demo",host+"/api/compra-demo/payphone"].includes(req.url())){
+   if(req.url()===host+"/api/compra-demo/payphone"){
+     const body=req.postDataJSON();assert.match(body.attempt,/^[0-9a-f-]{36}$/);assert.equal(body.code,undefined);assert.equal(body.cart.consent,true);
+     return route.fulfill({status:429,contentType:"application/json",body:JSON.stringify({error:"Se alcanzó el límite de pruebas automáticas."})});
+   }
+   if(req.url()===host+"/api/compra-demo"){
      const response=await route.fetch({headers:{...req.headers(),origin:"https://supermuebles-cuenca.andresdelgado1984.workers.dev"},maxRedirects:0});
      return route.fulfill({response});
    }
@@ -65,10 +69,10 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  assert.match(await p.innerText("#total"),/1[.,]?820/);
  await p.check("#accept");await p.click("#pay");
  assert.ok(await p.getByRole("button",{name:"Pagar con PayPhone TEST",exact:true}).isVisible());
- const rejected=p.waitForResponse(r=>r.url()===host+"/api/compra-demo/payphone"&&r.status()===401);
+ const rejected=p.waitForResponse(r=>r.url()===host+"/api/compra-demo/payphone"&&r.status()===429);
  await p.click("#payphone-test");await rejected;
  await p.waitForSelector("#error:not([hidden])");
- assert.match(await p.innerText("#error"),/invitación TEST válida/);
+ assert.match(await p.innerText("#error"),/límite de pruebas automáticas/);
  assert.match(await p.innerText("#total"),/1[.,]?820/);
  assert.equal(await p.isVisible("#stage3"),true);
  assert.ok(await p.isVisible("#simulate"));

@@ -27,7 +27,9 @@ Prueba privada PayPhone (23 dic 2026)
 ## Checkout de invitado integrado (TEST)
 
 - El comprador agrega los muebles al carrito normalmente. En `/pedido/compra-demo` selecciona únicamente datos ficticios de contacto y entrega, revisa el total y confirma el ambiente TEST.
-- En el tercer paso aparece **Pagar con PayPhone TEST**. Si abrió un enlace de invitación válido, la sesión privada ya se conserva; si no, puede pegar el enlace o código en ese mismo paso. No se le vuelve a pedir la selección de muebles.
-- El servidor recalcula el carrito, entrega e impuestos; exige que coincidan con la cotización aceptada y con las reglas privadas vigentes. Si cambió el total, si falta cotizar servicios o si la invitación no es válida, no se inicia el pago. Un intento de pago por invitación: las repeticiones muestran la consulta de esa compra.
-- El recorrido público de simulación sin invitación continúa disponible, sin conexión al proveedor. La redirección y confirmación TEST requieren una invitación emitida por un administrador; no otorgan acceso al panel. No habilita producción ni registra ventas reales.
-- Pruebas con un proveedor simulado: importe, sesión por código/cookie, doble envío, origen ajeno, cotización modificada, entrega especial y respuesta validada. No se usan credenciales reales durante las pruebas automatizadas.
+- En el tercer paso aparece **Pagar con PayPhone TEST**. El servidor crea la sesión TEST automáticamente, sin códigos, hasta 10 nuevas sesiones por cada 24 horas para toda la tienda. Los enlaces anteriores siguen funcionando. No se le vuelve a pedir la selección de muebles.
+- El servidor recalcula el carrito, entrega e impuestos; exige que coincidan con la cotización aceptada y con las reglas privadas vigentes. Si cambió el total, si falta cotizar servicios o si se alcanzó el límite de pruebas, no se inicia el pago. Un intento de pago por sesión: las repeticiones muestran la consulta de esa compra.
+- El recorrido de simulación continúa disponible sin conexión al proveedor. La redirección y confirmación TEST usan una sesión opaca, no otorgan acceso al panel. No habilita producción ni registra ventas reales.
+- Pruebas con un proveedor simulado: importe, sesión automática/cookie, límite global, doble envío, origen ajeno, cotización modificada, entrega especial y respuesta validada. No se usan credenciales reales durante las pruebas automatizadas.
+
+Las sesiones automáticas se crean únicamente tras validar la cotización y el consentimiento. El límite se ejecuta en una inserción atómica en D1; los reintentos de la misma sesión no consumen otra cuota. Se bloquea expresamente el modo de producción. No usar tarjetas reales.

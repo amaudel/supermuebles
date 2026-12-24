@@ -111,7 +111,7 @@ test("free delivery is automatic for standard online orders and enforced for spe
 });
 
 // All requests use an in-memory database and an injected provider, never PayPhone.
-test("integrated checkout carries the exact cart, requires invitation and consent, rejects stale terms and locks payment",async()=>{
+test("integrated checkout carries the exact cart, preserves legacy invitation and requires consent, rejects stale terms and locks payment",async()=>{
  const {customerDemo,DEMO_API}=await import("./payphone-customer-demo.mjs");
  const p={action:"quote",items:[["5-1",2]],city:"guayaquil",service:"puerta",access:"planta",profile:"demo2",address:"domicilio2",custom:false};
  const quoteRequest=()=>new Request(origin+DEMO_API,{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(p)});
@@ -121,7 +121,7 @@ test("integrated checkout carries the exact cart, requires invitation and consen
  let prepared=0,ref;
  const mock=async(url,opt)=>{const d=JSON.parse(opt.body);if(url.endsWith("/Prepare")){prepared++;ref=d.clientTransactionId;assert.equal(d.amount,36000);assert.equal(d.amountWithTax+d.tax+d.amountWithoutTax,36000);return Response.json({paymentId:"mock",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"});}return Response.json({transactionId:d.id,clientTransactionId:ref,amount:36000,currency:"USD",statusCode:3,transactionStatus:"Approved"});};
  const go=(input,cookie="",o=origin)=>guestCheckout(new Request(origin+INTEGRATED,{method:"POST",headers:{cookie,origin:o,"Content-Type":"application/json"},body:JSON.stringify(input)}),env,get,mock);
- assert.equal((await go({code:"",cart})).status,401);
+ assert.equal((await go({code:"",cart})).status,400);
  assert.equal((await go({code:"0".repeat(64),cart})).status,401);
  assert.equal((await go({code:a.code,cart}, "", "https://evil.invalid")).status,403);
  assert.equal((await go({code:a.code,cart:{...cart,consent:false}})).status,400);
@@ -138,4 +138,38 @@ test("integrated checkout carries the exact cart, requires invitation and consen
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
  // The invitation cookie works without copying the code into the checkout.
  const c=await invite();const start=await go({code:"",cart},c.cookie);assert.equal(start.status,200);assert.equal(prepared,2);
+});
+
+
+test("automatic checkout validates before creating, caps 10 in rolling 24 hours, and never double-pays",async()=>{
+ const {customerDemo,DEMO_API}=await import("./payphone-customer-demo.mjs");
+ const p={action:"quote",items:[["5-1",1]],city:"guayaquil",service:"puerta",access:"planta",profile:"demo1",address:"domicilio1",custom:false};
+ const quote=await (await customerDemo(new Request(origin+DEMO_API,{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(p)}),env,get)).json();
+ const cart={...p,action:"simulate",quote:quote.quote,consent:true};let prepared=0,ref;
+ const mock=async(url,opt)=>{const d=JSON.parse(opt.body);if(url.endsWith("/Prepare")){prepared++;ref=d.clientTransactionId;assert.equal(d.amount,18000);return Response.json({paymentId:"mock",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"});}return Response.json({transactionId:d.id,clientTransactionId:d.clientTxId,amount:18000,currency:"USD",statusCode:3,transactionStatus:"Approved"});};
+ const count=()=>sqlite.prepare("SELECT count(*) AS n FROM payphone_guest_test WHERE id LIKE 'AUTO-TEST-%'").get().n;
+ const go=(body,cookie="",o=origin,e=env)=>guestCheckout(new Request(origin+INTEGRATED,{method:"POST",headers:{cookie,origin:o,"Content-Type":"application/json"},body:JSON.stringify(body)}),e,get,mock);
+ const attempt=crypto.randomUUID();
+ assert.equal((await go({attempt,cart}, "", "https://other.invalid")).status,403);
+ assert.equal((await go({attempt,cart:{...cart,consent:false}})).status,400);
+ assert.equal((await go({attempt,cart:{...cart,items:[["5-1",2]]}})).status,409);
+ assert.equal((await go({attempt,cart}, "",origin,{...env,COMMERCE_MODE:"PRODUCTION"})).status,503);
+ assert.equal(count(),0);assert.equal(prepared,0);
+ const rs=await Promise.all([go({attempt,cart}),go({attempt,cart})]);
+ assert.equal(count(),1);assert.equal(prepared,1);
+ const results=await Promise.all(rs.map(r=>r.json()));
+ assert.equal(results.filter(x=>x.next.startsWith("https://pay.payphone")).length,1);
+ assert.equal(results.filter(x=>x.next===GUEST).length,1);
+ const cookie=rs[0].headers.get("Set-Cookie").split(";")[0];
+ assert.match(rs[0].headers.get("Set-Cookie"),/Secure; HttpOnly; SameSite=Lax/);
+ assert.equal((await run(GUEST,{action:"new-test"},cookie)).status,409);
+ assert.equal((await run("/pago/resultado?id=555&clientTransactionId="+ref,null,cookie,origin,mock)).status,303);
+ assert.match(await (await run(GUEST,null,cookie)).text(),/Iniciar otra compra TEST/);
+ const reset=await run(GUEST,{action:"new-test"},cookie);assert.equal(reset.status,303);assert.match(reset.headers.get("Set-Cookie"),/Max-Age=0/);
+ const next=await Promise.all(Array.from({length:12},()=>go({attempt:crypto.randomUUID(),cart})));
+ assert.equal(next.filter(r=>r.status===200).length,9);assert.equal(next.filter(r=>r.status===429).length,3);assert.equal(count(),10);assert.equal(prepared,10);
+ assert.equal((await go({attempt,cart})).status,200);assert.equal(prepared,10);
+ sqlite.prepare("UPDATE payphone_guest_test SET created_at=? WHERE id LIKE 'AUTO-TEST-%'").run(new Date(Date.now()-86401000).toISOString());
+ assert.equal((await go({attempt:crypto.randomUUID(),cart})).status,200);assert.equal(count(),11);assert.equal(prepared,11);
+ assert.equal(sqlite.prepare("SELECT count(*) n FROM orders").get().n,0);
 });
