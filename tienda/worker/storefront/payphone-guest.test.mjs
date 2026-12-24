@@ -173,3 +173,29 @@ test("automatic checkout validates before creating, caps 10 in rolling 24 hours,
  assert.equal((await go({attempt:crypto.randomUUID(),cart})).status,200);assert.equal(count(),11);assert.equal(prepared,11);
  assert.equal(sqlite.prepare("SELECT count(*) n FROM orders").get().n,0);
 });
+
+
+test("stale unpaid quotation never replaces a newly reviewed cart; pending TEST recovery is explicit and time-bounded",async()=>{
+ const {customerDemo,DEMO_API}=await import("./payphone-customer-demo.mjs");
+ // Make room for a new local fixture without changing payment status.
+ sqlite.prepare("UPDATE payphone_guest_test SET created_at=? WHERE id LIKE 'AUTO-TEST-%'").run(new Date(Date.now()-86401000).toISOString());
+ const legacy=await invite();await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"guayaquil",service:"puerta","q_5-1":"1"},legacy.cookie);
+ const p={action:"quote",items:[["5-1",2]],city:"cuenca",service:"puerta",access:"planta",profile:"demo2",address:"domicilio2",custom:false};
+ const q=await (await customerDemo(new Request(origin+DEMO_API,{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(p)}),env,get)).json();
+ const body={attempt:crypto.randomUUID(),cart:{...p,action:"simulate",quote:q.quote,consent:true}};let prepares=0;
+ const mock=async(url,opt)=>{prepares++;assert.equal(JSON.parse(opt.body).amount,36000);return Response.json({paymentId:"mock",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"})};
+ const go=(cookie)=>guestCheckout(new Request(origin+INTEGRATED,{method:"POST",headers:{cookie,origin,"Content-Type":"application/json"},body:JSON.stringify(body)}),env,get,mock);
+ const r=await go(legacy.cookie);assert.equal(r.status,200);assert.match((await r.json()).next,/^https:\/\/pay.payphone/);assert.equal(prepares,1);
+ const current=r.headers.get("Set-Cookie").split(";")[0];assert.notEqual(current,legacy.cookie);
+ assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(legacy.id).status,"COTIZADO");
+ assert.equal((await (await go(legacy.cookie)).json()).next,GUEST);assert.equal(prepares,1);
+ assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,409);
+ const newest=sqlite.prepare("SELECT id,status FROM payphone_guest_test WHERE id LIKE 'AUTO-TEST-%' ORDER BY rowid DESC LIMIT 1").get();
+ sqlite.prepare("UPDATE payphone_guest_test SET updated_at=? WHERE id=?").run(new Date(Date.now()-901000).toISOString(),newest.id);
+ assert.match(await (await run(GUEST,null,current)).text(),/Han pasado al menos 15 minutos/);
+ assert.equal((await run(GUEST,{action:"new-test"},current)).status,409);
+ assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,303);
+ assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(newest.id).status,"PAGO_SOLICITADO");
+ sqlite.prepare("UPDATE payphone_guest_test SET provider_id=999 WHERE id=?").run(newest.id);
+ assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,409);
+});
