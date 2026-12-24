@@ -28,7 +28,7 @@ test("cart adds new furniture only through the catalog link",async()=>{
  assert.match(t,/<a id="continue-shopping" class="subtle-link" href="\/catalogo">/);
  assert.doesNotMatch(t,/id="(?:additem|add)"|class="more-items"|\$\("add"\)/);
  assert.match(t,/id="cart-next"/);
- assert.match(t,/cart\.set\(v\.sku,n\);save\(\);renderCart\(\)/);
+ assert.match(t,/cart\.set\(v\.sku,n\);save\(\);updateCartTotals\(\)/);
  assert.match(t,/cart\.delete\(v\.sku\);save\(\);renderCart\(\)/);
  assert.match(t,/localStorage\.getItem\(shared\)/);
 });
@@ -41,4 +41,13 @@ test("all three checkout steps are semantic buttons with guarded navigation and 
  assert.match(t,/if\(n<stage\)\{editStep\(n\);return\}/);
  assert.match(t,/quote=await call\("quote"\)/);
  assert.match(t,/function editStep\(n\)\{quote=null;clearReceipt\(\)/);
+});
+
+test("simulated receipt for factory pickup carries the pickup mode without a payment",async()=>{
+ const pickup={...payload,city:"retiro"};
+ const result=await customerDemo(req(DEMO_API,pickup),env,get);assert.equal(result.status,200);const q=await result.json();
+ assert.equal(q.mode,"retiro");
+ const response=await customerDemo(req(DEMO_API,{...pickup,action:"simulate",quote:q.quote,consent:true}),env,get);
+ assert.equal(response.status,200);const receipt=await response.json();
+ assert.equal(receipt.mode,"retiro");assert.equal(receipt.providerConfirmed,false);assert.equal(receipt.emailSent,false);assert.equal(sqlite.prepare("SELECT count(*) n FROM orders").get().n,0);
 });

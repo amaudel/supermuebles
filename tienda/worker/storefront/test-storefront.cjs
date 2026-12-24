@@ -112,7 +112,25 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.click("#step1");assert.equal(await p.isVisible("#stage1"),true);
  assert.equal(await p.locator("#cart .item").count(),1);
  const qty=p.locator("#cart input[type=number]");
- await qty.fill("2");await qty.press("Tab");
+ // Quantity controls remain mounted and accessible at both boundaries.
+ const minus=p.getByRole("button",{name:/Disminuir cantidad de/}),plus=p.getByRole("button",{name:/Aumentar cantidad de/});
+ for(const button of [minus,plus]){
+  const box=await button.boundingBox();assert.ok(box.width>=40&&box.height>=40);
+  assert.equal(await button.evaluate(el=>el.closest("label")),null);
+ }
+ assert.equal(await minus.getAttribute("aria-disabled"),"true");
+ await plus.click();assert.equal(await qty.inputValue(),"2");assert.match(await p.innerText("#cart-total"),/3[.,]?640/);
+ assert.equal(await plus.evaluate(el=>document.activeElement===el),true);
+ await minus.click();assert.equal(await qty.inputValue(),"1");assert.match(await p.innerText("#cart-total"),/1[.,]?820/);
+ assert.equal(await minus.getAttribute("aria-disabled"),"true");assert.equal(await minus.evaluate(el=>document.activeElement===el),true);
+ await minus.press("Enter");assert.equal(await qty.inputValue(),"1");
+ const max=Number(await qty.getAttribute("max"));
+ await qty.fill(String(max-1));await plus.click();assert.equal(await qty.inputValue(),String(max));
+ assert.equal(await plus.getAttribute("aria-disabled"),"true");assert.equal(await plus.evaluate(el=>document.activeElement===el),true);
+ await plus.press("Enter");assert.equal(await qty.inputValue(),String(max));
+ await qty.fill("2");assert.match(await p.innerText("#cart-total"),/3[.,]?640/);await qty.press("Tab");
+ assert.equal(await plus.getAttribute("aria-disabled"),"false");
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
  await p.click("#step3");await p.waitForSelector("#accept");
  assert.match(await p.innerText("#payment-total"),/3[.,]?640/);
  assert.equal(await p.isChecked("#accept"),false);
@@ -135,6 +153,14 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.check("#accept");await p.locator(".tools-test summary").click();await p.click("#simulate");
  await p.waitForSelector("#receipt:not([hidden])");
  assert.match(await p.innerText("#receipt"),/SIN COBRO REAL/);
+ const checkSteps=async expected=>{
+  const steps=p.locator("#receipt .receipt-steps li");
+  assert.deepEqual(await steps.locator("span:last-child").allTextContents(),expected);
+  assert.equal(await p.locator("#receipt .receipt-steps li[data-done]").count(),1);
+  assert.equal(await steps.first().getAttribute("data-done"),"");
+  for(let i=1;i<5;i++)assert.ok((await steps.nth(i).boundingBox()).y>(await steps.nth(i-1).boundingBox()).y);
+ };
+ await checkSteps(["Simulación finalizada","Fabricación","Control de calidad","Entrega programada","Entregado"]);
  const printButton=p.getByRole("button",{name:"Imprimir o guardar comprobante",exact:true});
  assert.ok(await printButton.locator('svg[aria-hidden="true"]').isVisible());
  await p.evaluate(()=>{window.print=()=>{window.printCalled=true}});
@@ -145,7 +171,16 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.emulateMedia({media:"screen"});
  assert.equal(await p.evaluate(()=>window.dataLayer.filter(e=>e.event==="purchase_demo_completed").length),1);
  await p.reload();await p.waitForSelector("#receipt:not([hidden])");
+ await checkSteps(["Simulación finalizada","Fabricación","Control de calidad","Entrega programada","Entregado"]);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ if(width===390){
+  // Actual simulated checkout for pickup, no gateway request.
+  await p.click("#step2");await p.selectOption("#city","retiro");await p.click("#step3");await p.waitForSelector("#accept");await p.check("#accept");
+  if(!await p.isVisible("#simulate"))await p.locator(".tools-test summary").click();
+  await p.click("#simulate");await p.waitForSelector("#receipt:not([hidden])");
+  await checkSteps(["Simulación finalizada","Fabricación","Control de calidad","Listo para retiro","Retirado"]);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ }
  await go("/pedido/prueba-milton/ficha/comedor-gabriela");await btn.click();await p.click("#sm-next");await p.waitForSelector("#city");
  assert.equal(await p.isVisible("#receipt"),false);
  await go("/a-medida?modelo=Comedor%20Gabriela#cotizador");
