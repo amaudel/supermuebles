@@ -22,6 +22,12 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  });
  const errors=[];p.on("pageerror",e=>errors.push(e.message));
  const go=async(path)=>{const r=await p.goto(host+path,{waitUntil:"domcontentloaded"});assert.equal(r.status(),200,path);await p.locator("#sm-demo-cart").waitFor({state:"visible"});};
+ // The upper step buttons must reject an empty cart.
+ await p.goto(host+"/pedido/compra-demo");
+ await p.click("#step3");assert.equal(await p.isVisible("#stage1"),true);
+ assert.match(await p.innerText("#error"),/Agrega al menos un mueble/);
+ await p.click("#step2");assert.equal(await p.isVisible("#stage1"),true);
+ assert.equal(await p.locator("#step1").getAttribute("aria-current"),"step");
  await go("/");
  assert.equal(await p.locator(".hero-video").first().getAttribute("poster"),"/img/fabrica-poster-4.jpg");
  assert.ok(await p.locator(".sm-hero-catalog").isVisible());
@@ -57,7 +63,15 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  assert.deepEqual(updated[0],original[0]);assert.equal(updated.length,2);assert.notEqual(updated[1][0],original[0][0]);
  await p.locator("#cart .item").last().getByRole("button",{name:/Quitar/}).click();
  assert.equal(await p.evaluate(()=>localStorage.getItem("supermuebles:prueba-milton:carrito:v1:compartido")),originalCart);
- await p.locator("#cart-next").click();await p.waitForSelector("#city");
+ // Direct jump to step 3 with missing delivery data must guide the buyer.
+ await p.click("#step3");await p.waitForSelector("#city");
+ assert.equal(await p.isVisible("#stage3"),false);
+ assert.match(await p.innerText("#error"),/selecciona la ciudad/);
+ assert.equal(await p.locator("#city").getAttribute("aria-invalid"),"true");
+ await p.click("#step1");assert.equal(await p.isVisible("#stage1"),true);
+ assert.equal(await p.locator("#step1").getAttribute("aria-current"),"step");
+ await p.click("#step2");await p.waitForSelector("#city");
+ assert.equal(await p.locator("#step2").getAttribute("aria-current"),"step");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
  await p.selectOption("#city","quito");
  for(const action of ["#privacy-close","Escape","#privacy-back"]){
@@ -75,8 +89,21 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
    await p.click("#review");await p.waitForSelector("#error");
    await p.context().setOffline(false);
  }
- await p.click("#review");
- await p.waitForSelector("#accept");
+ await p.click("#step3");
+ await p.waitForSelector("#accept");assert.equal(await p.locator("#step3").getAttribute("aria-current"),"step");
+ await p.check("#accept");
+ await p.click("#step1");assert.equal(await p.isVisible("#stage1"),true);
+ assert.equal(await p.locator("#cart .item").count(),1);
+ const qty=p.locator("#cart input[type=number]");
+ await qty.fill("2");await qty.press("Tab");
+ await p.click("#step3");await p.waitForSelector("#accept");
+ assert.match(await p.innerText("#payment-total"),/3[.,]?640/);
+ assert.equal(await p.isChecked("#accept"),false);
+ await p.click("#step1");await qty.fill("1");await qty.press("Tab");
+ await p.click("#step2");assert.equal(await p.inputValue("#city"),"quito");
+ await p.click("#step3");await p.waitForSelector("#accept");
+ assert.equal(await p.isChecked("#accept"),false);
+ assert.equal(await p.isDisabled("#payphone-test"),true);
  assert.match(await p.innerText("#payment-total"),/1[.,]?820/);
  await p.check("#accept");
  assert.ok(await p.getByRole("button",{name:"Pagar con PayPhone TEST",exact:true}).isVisible());

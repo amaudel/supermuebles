@@ -32,3 +32,13 @@ test("cart adds new furniture only through the catalog link",async()=>{
  assert.match(t,/cart\.delete\(v\.sku\);save\(\);renderCart\(\)/);
  assert.match(t,/localStorage\.getItem\(shared\)/);
 });
+
+test("all three checkout steps are semantic buttons with guarded navigation and shared review",async()=>{
+ const r=await customerDemo(req(DEMO),env,get),t=await r.text();
+ for(let i=1;i<=3;i++)assert.match(t,new RegExp('<button type="button" id="step'+i+'"[^>]*aria-controls="stage'+i+'"'));
+ assert.match(t,/if\(!cart\.size\)\{setStage\(1\);err\(/);
+ assert.match(t,/selecciona la ciudad de entrega/);
+ assert.match(t,/if\(n<stage\)\{editStep\(n\);return\}/);
+ assert.match(t,/quote=await call\("quote"\)/);
+ assert.match(t,/function editStep\(n\)\{quote=null;clearReceipt\(\)/);
+});
