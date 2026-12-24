@@ -98,7 +98,7 @@ PAGES = [
     ('proyectos.html', 'proyectos.html', 'proyectos',
      'Proyectos | Supermuebles Cuenca',
      'Proyectos de Supermuebles Cuenca: qué necesitaba el cliente y qué se fabricó.',
-     {'noindex': True}),
+     {}),
     ('pedido.html', 'pedido.html', 'pedido',
      'Tu pedido | Supermuebles Cuenca',
      'Revisa los muebles de tu pedido y envíalo a Supermuebles Cuenca.',
@@ -245,7 +245,7 @@ for fname, body, key, title, desc, ex in PAGES:
     open(os.path.join(OUT, fname), 'w', encoding='utf8', newline='\n').write(html)
     print('built', fname, len(html))
 
-# sitemap y robots (proyectos queda fuera hasta tener casos reales)
+# sitemap y robots (excluye páginas con noindex)
 urls = [('index.html', '1.0')] + [(f, '0.8') for f, _, _, _, _, ex in PAGES if f != 'index.html' and not ex.get('noindex')]
 sm = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
 for f, pr in urls:

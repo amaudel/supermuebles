@@ -22,6 +22,23 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  });
  const errors=[];p.on("pageerror",e=>errors.push(e.message));
  const go=async(path)=>{const r=await p.goto(host+path,{waitUntil:"domcontentloaded"});assert.equal(r.status(),200,path);await p.locator("#sm-demo-cart").waitFor({state:"visible"});};
+ // Validate the actual Worker response, not just its HTML transformation helpers.
+ for(const path of ["/","/catalogo","/salas","/comedores","/dormitorios","/a-medida","/visitanos","/guayaquil","/proyectos","/privacidad"]){
+  const response=await p.request.get(host+path);
+  assert.equal(response.status(),200,path);
+  assert.doesNotMatch(response.headers()["x-robots-tag"]||"",/noindex/i,path);
+  const html=await response.text();
+  assert.doesNotMatch(html,/<meta[^>]+name=["']robots["'][^>]*noindex/i,path);
+  if(["/catalogo","/salas","/comedores"].includes(path)){
+   assert.doesNotMatch(html,/Prueba desde|Compra en línea · TEST|Carrito de prueba<\/span>/i,path);
+   assert.match(html,/data-sm-demo-ficha/,path);
+  }
+ }
+ for(const path of ["/admin/","/api/productos","/fichas/","/fichas-api/yo","/pago/resultado","/pedido/compra-demo","/seguimiento"]){
+  const response=await p.request.get(host+path);
+  assert.match(response.headers()["x-robots-tag"]||"",/noindex/i,path);
+ }
+
  // The upper step buttons must reject an empty cart.
  await p.goto(host+"/pedido/compra-demo");
  await p.click("#step3");assert.equal(await p.isVisible("#stage1"),true);

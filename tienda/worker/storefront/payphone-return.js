@@ -1,4 +1,5 @@
 import {cotizaciones} from "../cotizaciones.mjs";
+import {protectPrivateResponse,publicCatalogResponse} from "./payphone-public.mjs";
 import {demoSettings,customerDemo,DEMO,preCheckoutUX,publicPriceMap} from "./payphone-customer-demo.mjs";
 import {specsAdmin,SPECS_ADMIN} from "./payphone-specs.mjs";
 import {isAdmin,isOwner} from "./payphone-probe.mjs";
@@ -14,7 +15,7 @@ import {payphoneProbe} from "./payphone-probe.mjs";
 import original from "../index.ts";
 export * from "../index.ts";
 const demoHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer"};
-export default {...original, async fetch(request,env,ctx){
+async function storefrontFetch(request,env,ctx){
  const custom=await cotizaciones(request,env);
  if(custom)return custom;
  const localURL=new URL(request.url);
@@ -35,5 +36,13 @@ export default {...original, async fetch(request,env,ctx){
    return new Response(head?null:page,{headers:responseHeaders});
   }
 
-}const fallback=await original.fetch(request,env,ctx);if(url.hostname===HOST){const h=new Headers(fallback.headers);h.set("X-Robots-Tag","noindex, nofollow");const out=new Response(fallback.body,{status:fallback.status,headers:h});if(get&&fallback.ok&&fallback.headers.get("content-type")?.includes("text/html")&&["/catalogo","/salas","/comedores"].includes(path)){const prices=publicPriceMap(await catalogSource()),settings=await demoSettings(env.DB);for(const k of ["content-length","etag","last-modified"])h.delete(k);const rw=new HTMLRewriter().on(".sm-model-tag--cart",{element(e){e.setInnerContent("Compra en línea · TEST")}}).on("a[data-sm-demo-ficha]",{element(e){const slug=(e.getAttribute("href")||"").split("/").at(-1),price=prices[slug];if(price){e.before('<span style="display:block;font-weight:650;font-size:0.875rem">Prueba desde '+price+' por pieza · IVA incluido'+(settings.freeShipping?' · Envío gratis':'')+'</span>',{html:true});e.setInnerContent("Ver piezas y comprar");e.setAttribute("style","display:inline-flex;align-items:center;justify-content:center;background:#a94633;color:white;padding:10px 14px;border-radius:8px;font-weight:750;text-decoration:none");}}});return rw.transform(new Response(out.body,{status:out.status,headers:h}));}return out;}return fallback;}};
-
+ }
+ const fallback=await original.fetch(request,env,ctx);
+ if(url.hostname===HOST&&get&&fallback.ok&&fallback.headers.get("content-type")?.includes("text/html")&&["/catalogo","/salas","/comedores"].includes(path)){
+   return publicCatalogResponse(fallback,publicPriceMap(await catalogSource()));
+ }
+ return fallback;
+}
+export default {...original,async fetch(request,env,ctx){
+ return protectPrivateResponse(new URL(request.url).pathname,await storefrontFetch(request,env,ctx));
+}};
