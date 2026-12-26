@@ -1,7 +1,8 @@
+import {receiptPDF,localDate} from "./receipt-pdf.mjs";
 import {readPolicy,policySnapshot,policyHTML} from "./payphone-readiness.mjs";
 import {validateFixtureInputs} from "./payphone-customer.mjs";
 import {itemSellable,itemQtyAllowed} from "./payphone-catalog.mjs";
-import {fixtureDelivery,readTracking,readRecentTracking,advanceTracking,contactDetails,trackingView} from "./payphone-fulfillment.mjs";
+import {fixtureDelivery,readTracking,readRecentTracking,advanceTracking,contactDetails,trackingView,fulfillmentLabel} from "./payphone-fulfillment.mjs";
 import {isAdmin,page,mac,eq} from "./payphone-probe.mjs";
 import {readSettings,configuredDelivery,taxSplit} from "./payphone-settings.mjs";
 import {calculateCart} from "./payphone-cart.mjs";
@@ -84,6 +85,89 @@ async function entryPage(){
  const b64=btoa(String.fromCharCode(...new Uint8Array(digest)));
  return securePage("Compra como invitado",'<p>Este acceso es exclusivo para compradores de prueba invitados. Abre el enlace privado que te entregó Supermuebles o pega su código de prueba.</p><form id="invite-form" method="post" action="'+GUEST+'"><input type="hidden" name="action" value="enter"><label>Código de invitación <input id="invite-token" name="token" type="password" autocomplete="off" '+qStyles+' required></label><button>Iniciar compra TEST</button></form><script>'+script+'</script>',200,{"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"+b64+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
 }
+const receiptCSS=`
+body{color:#28332e;background:#f4f2ec}
+main{max-width:680px;width:100%;padding:clamp(20px,5vw,38px);display:flex;flex-direction:column;border-top:4px solid #a94633}
+main>small,main>b.badge{display:none}
+.receipt-brand{display:flex;order:-1;align-items:center;justify-content:space-between;border-bottom:1px solid #dedbd4;padding-bottom:16px}
+.receipt-brand svg{width:min(48%,148px);height:auto}
+.receipt-brand b{background:#f7f1eb;color:#8e3928;font-size:11px;letter-spacing:.06em;padding:5px 10px;border-radius:5px}
+h1{font:normal clamp(26px,5vw,36px)/1.2 Georgia,serif;margin:20px 0 4px}
+h2{font-size:1.08rem;margin:16px 0 10px}
+.receipt-date,.receipt-note,.receipt-id{font-size:.875rem;color:#515d57;margin:4px 0 12px}
+.receipt-id{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.receipt-total{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 14px;background:#e8f3ed;color:#13553d;border-radius:10px;padding:14px 16px;margin:6px 0 14px;line-height:1.35}
+.receipt-total strong{font-size:1.5rem;letter-spacing:-.03em}
+.receipt-actions{display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin:0 0 12px}
+.receipt-actions a,.receipt-actions button,.receipt-next button{display:flex;justify-content:center;align-items:center;gap:8px;padding:12px 10px;min-height:48px;border:1px solid #b9b5ac;background:white;color:#28332e;text-decoration:none;border-radius:8px;font-weight:650}
+.receipt-actions a{color:white;background:#15583f;border-color:#15583f}
+.receipt-actions svg{flex:none}
+.receipt-items{border-collapse:collapse;width:100%;font-size:.94rem;font-variant-numeric:tabular-nums}
+.receipt-items th,.receipt-items td{padding:9px 6px;text-align:left;border-bottom:1px solid #dedbd4}
+.receipt-items th{font-size:.8rem;background:#f7f5f0}
+.receipt-items tr>*:last-child{text-align:right;white-space:nowrap}
+.receipt-items small{font-size:.85rem;color:#515d57;display:block;letter-spacing:normal}
+.receipt-breakdown{margin:12px 0;font-variant-numeric:tabular-nums}
+.receipt-breakdown div{display:flex;justify-content:space-between;gap:10px;margin:3px 0}
+.receipt-breakdown dd{margin:0}
+.receipt-breakdown div:last-child{border-top:1px solid #dedbd4;padding-top:8px;margin-top:8px;color:#13553d;font-weight:700}
+.receipt-info summary{cursor:pointer;font-weight:600}
+.receipt-track{border-block:1px solid #dedbd4;padding:14px 0;margin:12px 0}
+.receipt-track h2{margin:0}
+.receipt-track p,.receipt-info p{margin:5px 0;font-size:.91rem}
+.receipt-track ol{list-style:none;margin:10px 0;padding:0}
+.receipt-track li{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:.88rem}
+.receipt-track li span{display:grid;place-items:center;background:#f5f3ee;border:1px solid #cccac4;border-radius:50%;width:24px;height:24px;flex:none}
+.receipt-track li.done{color:#13553d;font-weight:700}
+.receipt-track .done span{background:#15583f;color:white;border-color:#15583f}
+.receipt-track time{margin-left:auto;font-size:.8rem;font-weight:400}
+.receipt-next{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#cart-result:empty{display:none}
+@media(max-width:520px){body{padding:10px}main{padding:18px}.receipt-actions{grid-template-columns:1fr}.receipt-total strong{width:100%}.receipt-track li{flex-wrap:wrap}.receipt-track time{width:100%;margin-left:32px}}
+@page{size:A4;margin:14mm}
+@media print{
+ body,main{display:block;background:white;margin:0;padding:0;max-width:none;min-height:0;border:0;font:10pt/1.3 Arial,sans-serif}
+ main{border-top:3px solid #a94633;padding-top:12pt}
+ .receipt-brand{padding-bottom:10pt}.receipt-brand svg{width:100pt}
+ main>h1,.receipt-actions,.receipt-next,#cart-result,.receipt-info details{display:none!important}
+ .receipt-print-title{display:block!important;font:22pt Georgia,serif;margin:14pt 0 4pt}
+ .receipt-total{border:1px solid #cedfd5;margin:10pt 0;padding:12pt;display:flex;flex-wrap:nowrap}
+ .receipt-total strong{width:auto;font-size:17pt}
+ .receipt-items{font-size:10pt}.receipt-items td,.receipt-items th{padding:5pt}
+ .receipt-track,.receipt-info,.receipt-breakdown,.receipt-items tr{break-inside:avoid}
+ .receipt-track ol{display:flex;justify-content:space-between;align-items:flex-start}
+ .receipt-track li{display:flex;flex-direction:column;text-align:center;flex:1;font-size:9pt;gap:4pt}
+ .receipt-track li span,.receipt-track .done span{border:1px solid currentColor;color:inherit}
+ .receipt-track time{font-size:8pt;margin:0;width:auto}
+ .receipt-track{padding:9pt 0}.receipt-track p,.receipt-info p,.receipt-note,.receipt-date,.receipt-id{font-size:9pt}
+}
+`;
+function confirmedReceipt(row,events){
+ const d=JSON.parse(row.delivery_json);
+ const lines=JSON.parse(row.lines_json).map(x=>({model:x.model,variant:x.variant,unit:x.unit_cents,qty:x.qty,line:x.line_cents}));
+ return {provider:row.provider_id,ref:row.payment_reference,date:row.updated_at,lines,mode:d.mode,
+  address:d.address,service:[label(d.service),d.accessLabel].filter(Boolean).join(" · "),
+  total:row.total_cents,merchandise:row.merchandise_cents,shipping:row.shipping_cents,extras:row.services_cents,
+  tax:{base:row.base_cents,tax:row.tax_cents},stage:events.length};
+}
+const receiptKey=row=>hash("receipt."+row.id+"."+row.payment_reference);
+async function downloadReceipt(env,row,key){
+ if(!row||row.status!=="PAGO_CONFIRMADO"||!row.provider_id||key!==await receiptKey(row))
+  return fail("Comprobante no disponible","Consulta tu compra desde el navegador donde completaste la prueba.",404);
+ const events=await readTracking(env.DB,row.id);
+ return new Response(receiptPDF(confirmedReceipt(row,events)),{headers:{
+  "Content-Type":"application/pdf","Content-Disposition":'attachment; filename="Supermuebles-TEST-'+row.provider_id+'.pdf"',
+  "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow","Referrer-Policy":"no-referrer"
+ }});
+}
+function receiptTracking(row,events){
+ const stages=["PAGO_CONFIRMADO","EN_PREPARACION",...(isPickup(row)?["LISTO_RETIRO","RETIRADO"]:["EN_RUTA","ENTREGADO"])];
+ return '<section class="receipt-track"><h2>Seguimiento de prueba</h2><p>Estado actual: <strong>'+esc(fulfillmentLabel(stages[events.length]))+'</strong></p><ol>'+
+  stages.map((s,i)=>{
+   const event=events[i-1],done=i<=events.length;
+   return '<li class="'+(done?"done":"")+'"'+(i===events.length?' aria-current="step"':'')+'><span aria-hidden="true">'+(done?"✓":i+1)+'</span>'+esc(fulfillmentLabel(s))+(event?'<time>'+esc(localDate(event.created_at))+'</time>':'')+'</li>';
+  }).join("")+'</ol></section>';
+}
 // Only payment verification can reach this receipt. Clear the original cart once,
 // and never remove a cart that has been edited in another tab.
 async function confirmedPage(row,events){
@@ -91,7 +175,29 @@ async function confirmedPage(row,events){
  const data=JSON.stringify(order).replace(/</g,"\\u003c");
  const script='(()=>{const order='+data+';const shared="supermuebles:prueba-milton:carrito:v1:compartido",key="supermuebles:prueba-milton:carrito:v1",paid="supermuebles:paid-cart:v1";const norm=a=>Array.isArray(a)?JSON.stringify(a.map(x=>[String(x[0]),Number(x[1])]).sort((a,b)=>a[0].localeCompare(b[0]))):"";try{const saved=JSON.parse(sessionStorage.getItem(paid)||"null");if(saved?.id===order.id&&norm(saved.items)===norm(order.items)){let raw;try{raw=localStorage.getItem(shared)}catch{}const current=JSON.parse(raw??sessionStorage.getItem(key)??"[]");if(norm(current)===norm(order.items)){try{localStorage.setItem(shared,"[]")}catch(e){if(raw!==null&&raw!==undefined)throw e}sessionStorage.setItem(key,"[]");document.getElementById("cart-result").textContent="Tu carrito se actualizó automáticamente."}else{document.getElementById("cart-result").textContent="Conservamos el carrito porque cambió después de iniciar el pago."}sessionStorage.removeItem(paid)}}catch{}document.getElementById("print-confirmed").addEventListener("click",()=>print())})()';
  const digest=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(script)))));
- const body='<style>main{max-width:620px;width:100%;padding:clamp(20px,5vw,38px);display:flex;flex-direction:column}main>small{display:none}main>b.badge{align-self:flex-start}h1{color:#18583f}.success-summary{background:#e7f3ec;border:1px solid #c5ded0;padding:18px;border-radius:12px;margin:16px 0}.success-summary h2{margin:0 0 4px;font-size:28px;letter-spacing:-.02em}.receipt-brand{display:block;width:158px;height:auto;margin:0 0 4px;order:-1}.receipt-info{border:1px solid #ded8ce;border-radius:10px;padding:14px}.receipt-info p{margin:6px 0}.receipt-info summary{cursor:pointer;font-weight:bold}.receipt-actions button,.receipt-actions a.btn{display:flex;gap:8px;justify-content:center;width:100%;box-sizing:border-box;margin:8px 0}.receipt-actions #print-confirmed{background:white;color:#594431;border:1px solid #a99f90}.receipt-actions svg{flex:none}.success-note{font-size:.88rem;color:#4c5b57}@media print{body{background:#fff;padding:0}main{border:0;padding:0;max-width:none}.receipt-actions,#cart-result{display:none}}</style><svg class="receipt-brand" role="img" aria-label="Supermuebles Cuenca" viewBox="0 0 1704 498"><use href="/img/logo.svg#logo"/></svg><div class="success-summary"><strong>✓ Pago TEST confirmado</strong><h2>Total '+fmt(row.total_cents)+' USD</h2><p>PayPhone verificó la transacción. No hubo cargo ni pedido real.</p></div><p class="success-note">Transacción: <strong>'+esc(row.provider_id)+'</strong> · Referencia: '+esc(row.payment_reference)+'</p><div class="receipt-info"><strong>Detalle de tu compra</strong>'+listItems(JSON.parse(row.lines_json))+'<p>Muebles con IVA: '+fmt(row.merchandise_cents)+'</p><p>'+deliveryCost(row)+'</p><p>Servicios: '+fmt(row.services_cents)+'</p><p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p><details><summary>Datos ficticios de entrega</summary>'+contactDetails(row)+'<p>'+timing(row)+'</p></details></div>'+trackingView(row,events)+'<p class="success-note" id="cart-result" role="status"></p><div class="receipt-actions"><button type="button" id="print-confirmed"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 8V3h12v5M6 17H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg>Imprimir o guardar comprobante</button>'+newTestForm+'<p><a href="/catalogo">Seguir viendo muebles</a></p></div><script>'+script+'</script>';
+ const r=confirmedReceipt(row,events);
+ const rows=r.lines.map(item=>'<tr><td>'+item.qty+'</td><td><b>'+esc(item.model)+'</b><small>'+esc(item.variant)+' · '+fmt(item.unit)+' c/u</small></td><td>'+fmt(item.line)+'</td></tr>').join("");
+ const breakdown=[["Muebles con IVA",fmt(r.merchandise)],[isPickup(row)?"Retiro en Turi sin costo":"Envío",fmt(r.shipping)],["Servicios",fmt(r.extras)],["Total USD",fmt(r.total)]];
+ const href=GUEST+"?comprobante="+await receiptKey(row);
+ const body=`<style>${receiptCSS}</style>
+ <div class="receipt-brand"><svg role="img" aria-label="Supermuebles Cuenca" viewBox="0 0 1704 498"><use href="/img/logo.svg#logo"/></svg><b>MODO PRUEBA</b></div>
+ <strong hidden class="receipt-print-title">Comprobante de pago</strong>
+ <p class="receipt-date">${esc(localDate(r.date))} · Cuenca, Ecuador</p>
+ <div class="receipt-total"><b>✓ Pago TEST confirmado</b><strong>${fmt(r.total)} USD</strong></div>
+ <div class="receipt-actions">
+  <a href="${href}" download="Supermuebles-TEST-${r.provider}.pdf"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" fill="none"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Guardar como PDF</a>
+  <button type="button" id="print-confirmed"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 8V3h12v5M6 17H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6zM17 11h1"/></svg>Imprimir</button>
+ </div>
+ <p class="receipt-id">PayPhone · Transacción <b>${esc(r.provider)}</b><br>Referencia ${esc(r.ref)}</p>
+ <table class="receipt-items"><thead><tr><th>Cant.</th><th>Producto</th><th>Importe</th></tr></thead><tbody>${rows}</tbody></table>
+ <dl class="receipt-breakdown">${breakdown.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+v+'</dd></div>').join("")}</dl>
+ <div class="receipt-info"><p>Base ${fmt(r.tax.base)} · IVA ${fmt(r.tax.tax)}</p>
+ <p>${isPickup(row)?"Retiro en fábrica de Turi · Sector San Pedro":esc([r.address,r.service].filter(Boolean).join(" · "))}</p>
+ <details><summary>Datos de entrega de prueba</summary>${contactDetails(row)}<p>${timing(row)}</p></details></div>
+ ${receiptTracking(row,events)}
+ <p class="receipt-note">Documento de prueba. Sin cobro ni pedido real. Sin validez tributaria.</p>
+ <p class="receipt-note" id="cart-result" role="status"></p><div class="receipt-next">${newTestForm}<a href="/catalogo">Seguir viendo muebles</a></div>
+ <script>${script}</script>`;
  return securePage("Compra TEST confirmada",body,200,{"Content-Security-Policy":"default-src 'none'; script-src 'sha256-"+digest+"'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
 }
 // The clock only controls the display. The server rechecks every POST.
@@ -404,6 +510,7 @@ export async function guestCheckout(req,env,getCatalog,fetcher=fetch){
  try{
   let row=await byToken(env.DB,guestCookie(req));
   if(isReturn)return await guestReturn(req,env,row,fetcher);
+  if(req.method==="GET"&&u.searchParams.has("comprobante"))return await downloadReceipt(env,row,u.searchParams.get("comprobante"));
   if(req.method==="GET"&&u.searchParams.get("estado")==="1")return integratedReply(await paymentState(req,env,row));
   if(req.method==="GET")return row?viewGuest(row,row.status==="INVITADO"?await getCatalog():null,row.status==="PAGO_CONFIRMADO"?await readTracking(env.DB,row.id):[],row.status==="INVITADO"?await readSettings(env.DB):undefined,await paymentState(req,env,row)):securePage("Consulta de compra TEST",'<p>Todavía no tienes una compra de prueba en este navegador. Puedes iniciar el checkout sin crear una cuenta ni introducir códigos.</p><p><a class="btn" href="'+DEMO+'">Ir al checkout</a></p><p><a href="'+ENTRY+'">Tengo una invitación anterior</a></p>');
   if(req.method!=="POST")return fail("Método no permitido","No se inició ningún pago.",405);

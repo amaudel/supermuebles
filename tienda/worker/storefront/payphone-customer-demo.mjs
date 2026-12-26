@@ -1,3 +1,4 @@
+import {receiptPDF} from "./receipt-pdf.mjs";
 import {HOST} from "./payphone-cart.mjs";
 import {itemSellable,itemQtyAllowed} from "./payphone-catalog.mjs";
 import {readSettings,configuredDelivery,taxSplit} from "./payphone-settings.mjs";
@@ -72,7 +73,9 @@ export async function customerDemo(req,env,getCatalog){
  if(payload.action==="quote")return reply(q);
  if(!q.available||q.total===null||payload.consent!==true||payload.quote!==q.quote)return reply({error:"El total o las condiciones cambiaron. Revisa de nuevo antes de simular."},409);
  // No DB mutation, no provider call, no external communication. This is not a payment.
- return reply({...q,receipt:"DEMO-"+crypto.randomUUID().slice(0,12).toUpperCase(),status:"SIMULACION_COMPLETADA",providerConfirmed:false,emailSent:false});
+ const receipt="DEMO-"+crypto.randomUUID().slice(0,12).toUpperCase();
+ const pdf=btoa(receiptPDF({...q,ref:receipt,date:new Date().toISOString(),address:q.fixture.address,stage:0}));
+ return reply({...q,receipt,pdf,status:"SIMULACION_COMPLETADA",providerConfirmed:false,emailSent:false});
  }catch(e){return reply({error:/^(Agrega|Carrito|Una pieza|Precio|Importe|Elige|Usa solo|El total)/.test(e?.message||"")?e.message:"No pudimos validar la demostración. Revisa el carrito y vuelve a intentar."},400);}
 }
 async function renderDemo(catalog,settings,policy){
@@ -135,6 +138,19 @@ body:has(#privacy-dialog[open]){overflow:hidden}
 #receipt .receipt-steps .step-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:760px){#cart .item{grid-template-columns:54px minmax(0,1fr)}#cart .qty-controls{grid-column:2;width:148px;max-width:100%}}
 
+#receipt .receipt-actions{display:grid;grid-template-columns:1.4fr 1fr;gap:10px;margin:14px 0}
+#receipt .receipt-actions>*{display:flex;align-items:center;justify-content:center;gap:8px;padding:12px;min-height:48px;border:1px solid #b9b5ac;border-radius:8px;text-decoration:none;font-weight:650}
+#receipt .receipt-actions .save-receipt{background:#15583f;color:white;border-color:#15583f}
+#receipt .receipt-total{color:#15583f;font-size:1.14rem;border-bottom:0;font-weight:700}
+@media(max-width:540px){#receipt .receipt-actions{grid-template-columns:1fr}}
+@media print{
+ @page{size:A4;margin:14mm}
+ #receipt .receipt-actions,#receipt .receipt-email,#receipt button{display:none!important}
+ #receipt .line{padding:5px 0;break-inside:avoid}
+ #receipt .receipt-steps{display:flex;break-inside:avoid}
+ #receipt .receipt-steps li{flex:1;flex-direction:column;text-align:center;font-size:9pt}
+ #receipt h3{break-after:avoid}
+}
 `;
 const CLIENT=`
 "use strict";
@@ -199,10 +215,19 @@ function renderReview(q){const b=$("reviewbody");b.replaceChildren();for(const v
  b.append(node("p",pickup?"Retiro sin costo · Fábrica de Turi, sector San Pedro. Fecha por confirmar.":"Entrega: "+q.fixture.address+" · "+q.service+" · "+q.accessLabel),node("p","Contacto: "+q.fixture.contact.name,"note"));
  if(q.custom)b.append(node("p","Personalización o juego completo por cotizar."));
  if(q.etaConfirmed)b.append(node("p","Plazos informados: "+q.lines.map(v=>v.specs.leadTime).join(" / "),"badge"));else b.append(node("p","Precios TEST. Disponibilidad y plazos pendientes de validación.","warning"));if(!q.available)b.append(node("p",(!pickup&&q.shipping===0?"Envío gratis. ":"")+"Tu solicitud necesita cotización antes de pagar.","warning"));const rt=$("review-totals");rt.replaceChildren();line(rt,"Muebles (IVA incluido)",money(q.merchandise));line(rt,pickup?"Retiro en Turi":"Envío",pickup?"Sin costo":q.shipping===null?"Por cotizar":q.shipping===0?"Gratis":money(q.shipping));if(q.extras!==0)line(rt,"Servicios adicionales",money(q.extras));$("acceptrow").hidden=!q.available;$("quote-needed").hidden=q.available;$("accept").checked=false;$("payphone-test").disabled=true;$("simulate").disabled=true;$("payment-total").textContent=q.available?"Total a pagar en TEST: "+money(q.total):"Total por cotizar";summary(q)}
-function receiptView(r){$("payment").hidden=true;$("receipt").hidden=false;$("receiptTitle").textContent="Comprobante de simulación";const b=$("receipt");b.replaceChildren();b.append(node("p","Simulación completada · SIN COBRO REAL","badge"),node("p","Referencia: "+r.receipt),node("p","Este comprobante no es una factura ni una confirmación de PayPhone."));for(const v of r.lines)line(b,v.qty+" × "+v.model+" · "+v.variant,money(v.line));line(b,r.mode==="retiro"?"Retiro en Turi":"Envío",money(r.shipping));line(b,"Servicios",money(r.extras));line(b,"Total simulado",money(r.total));b.append(node("p","Vista del correo de confirmación (no enviado):","note"),node("p","Para: "+r.fixture.contact.email+" · Tu simulación por "+money(r.total)+" terminó. En una compra real recibirías confirmación y un acceso privado para consultar el estado."),node("h3","Seguimiento de ejemplo"));const steps=node("ol",undefined,"receipt-steps");for(const [i,name] of ["Simulación finalizada","Fabricación","Control de calidad",r.mode==="retiro"?"Listo para retiro":"Entrega programada",r.mode==="retiro"?"Retirado":"Entregado"].entries()){const item=node("li"),marker=node("span",i===0?"✓":"○","step-marker");marker.setAttribute("aria-hidden","true");if(i===0)item.setAttribute("data-done","");item.append(marker,node("span",i===0?"Hecha: ":"Pendiente: ","step-status"),node("span",name));steps.append(item)}b.append(steps);const print=node("button","Imprimir o guardar comprobante","primary print-receipt");
+function receiptView(r){$("payment").hidden=true;$("receipt").hidden=false;$("receiptTitle").textContent="Comprobante de simulación";const b=$("receipt");b.replaceChildren();b.append(node("p","Simulación completada · SIN COBRO REAL","badge"),node("p","Referencia: "+r.receipt),node("p","Este comprobante no es una factura ni una confirmación de PayPhone."));for(const v of r.lines)line(b,v.qty+" × "+v.model+" · "+v.variant,money(v.line));line(b,r.mode==="retiro"?"Retiro en Turi":"Envío",money(r.shipping));line(b,"Servicios",money(r.extras));line(b,"Total simulado",money(r.total));if(b.lastElementChild)b.lastElementChild.className="line receipt-total";const email=node("div",undefined,"receipt-email");email.append(node("p","Vista del correo de confirmación (no enviado)","note"),node("p","Para "+r.fixture.contact.email+" · Tu simulación por "+money(r.total)+" terminó. En una compra real recibirías confirmación y un acceso privado para consultar el estado."));b.append(email,node("h3","Seguimiento de ejemplo"));const steps=node("ol",undefined,"receipt-steps");for(const [i,name] of ["Simulación finalizada","Fabricación","Control de calidad",r.mode==="retiro"?"Listo para retiro":"Entrega programada",r.mode==="retiro"?"Retirado":"Entregado"].entries()){const item=node("li"),marker=node("span",i===0?"✓":"○","step-marker");marker.setAttribute("aria-hidden","true");if(i===0)item.setAttribute("data-done","");item.append(marker,node("span",i===0?"Hecha: ":"Pendiente: ","step-status"),node("span",name));steps.append(item)}b.append(steps);
+ const actions=node("div",undefined,"receipt-actions");
+ if(typeof r.pdf==="string"&&r.pdf.startsWith("JVBERi0")&&/^[A-Za-z0-9+/]+=*$/.test(r.pdf)){
+  const save=node("a","Guardar como PDF","save-receipt");
+  save.href="data:application/pdf;base64,"+r.pdf;
+  save.download="Supermuebles-"+r.receipt+".pdf";
+  save.insertAdjacentHTML("afterbegin",'<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>');
+  actions.append(save);
+ }
+ const print=node("button","Imprimir","print-receipt");
 print.type="button";
 print.insertAdjacentHTML("afterbegin",'<svg aria-hidden="true" focusable="false" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8V3h12v5M6 17H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6zM17 11h1"/></svg>');
-print.addEventListener("click",()=>window.print());const start=node("button","Volver al carrito","secondary");start.addEventListener("click",()=>navigateStage(1));b.append(print,start);summary(r);setStage(3)}
+print.addEventListener("click",()=>window.print());const start=node("button","Volver al carrito","secondary");start.addEventListener("click",()=>navigateStage(1));actions.append(print);b.append(actions,start);summary(r);setStage(3)}
 const deliveryKey="supermuebles:checkout:delivery:v2";
 const choices=["profile","city","destination","address","service","access"];
 function rememberDelivery(){

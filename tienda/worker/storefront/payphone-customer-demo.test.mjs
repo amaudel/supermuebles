@@ -68,3 +68,13 @@ test("pickup ignores any previously selected delivery services and access",async
  assert.equal(q.available,true);assert.equal(q.service,"Retiro en fábrica");assert.equal(q.access,null);
  assert.equal(q.shipping,0);assert.equal(q.extras,0);assert.equal(q.total,18000);
 });
+
+test("simulation download is a PDF marked as unpaid with the quote total and simulation reference",async()=>{
+ const q=await (await customerDemo(req(DEMO_API,payload),env,get)).json();
+ const r=await (await customerDemo(req(DEMO_API,{...payload,action:"simulate",quote:q.quote,consent:true}),env,get)).json();
+ const pdf=Buffer.from(r.pdf,"base64").toString("ascii");
+ assert.match(pdf,/^%PDF-1.4/);
+ assert.ok(pdf.includes(r.receipt)&&pdf.includes("$"+(q.total/100).toFixed(2)));
+ assert.match(pdf,/Sin transacci\\363n de PayPhone/);assert.doesNotMatch(pdf,/Pago TEST confirmado/);
+ assert.equal(r.providerConfirmed,false);assert.equal(r.emailSent,false);
+});

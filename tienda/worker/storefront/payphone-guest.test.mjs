@@ -464,3 +464,41 @@ test("pending UI counts down, pauses when hidden, reports offline errors and upd
  assert.match(retry,/Volver a mi compra/);assert.match(retry,/name="no_payment" value="yes" required/);
  assert.doesNotMatch(retry,/id="remaining"/);
 });
+
+test("confirmed payment offers the private PDF first and native printing second",async()=>{
+ const t=await checkoutFixture(),cookie=cookieOf(await t.start());
+ const hidden=await run(GUEST+"?comprobante=unknown",null,cookie);
+ assert.equal(hidden.status,404);
+ assert.equal((await run(t.callback(),null,cookie,origin,t.mock)).status,303);
+ const html=await (await run(GUEST,null,cookie)).text();
+ const link=html.match(/href="([^"]+\?comprobante=[a-f0-9]{64})" download="Supermuebles-TEST-871.pdf"/)[1];
+ assert.ok(html.includes("Guardar como PDF</a>")&&html.indexOf("Guardar como PDF</a>")<html.indexOf(">Imprimir</button>"));
+ assert.match(html,/@page\{size:A4/);assert.match(html,/\.receipt-track[^{}]+\{break-inside:avoid/);
+ const before=t.read(),pdf=await run(link,null,cookie,origin,t.mock);
+ assert.equal(pdf.status,200);assert.equal(pdf.headers.get("Content-Type"),"application/pdf");
+ assert.equal(pdf.headers.get("Content-Disposition"),'attachment; filename="Supermuebles-TEST-871.pdf"');
+ assert.match(pdf.headers.get("Cache-Control"),/no-store/);
+ const document=await pdf.text();
+ assert.match(document,/^%PDF-1.4/);assert.match(document,/\/Count 1 /);assert.match(document,/\(\$360\.00\)/);
+ assert.ok(document.includes(t.stats.tx));assert.doesNotMatch(document,/example.invalid|sm_guest_test|test-token/);
+ assert.deepEqual(t.read(),before);assert.equal(t.stats.prepare,1);assert.equal(t.stats.confirm,1);
+ assert.equal((await run(link)).status,404);
+ assert.equal((await run(link+"0",null,cookie)).status,404);
+ const other=await checkoutFixture(),otherCookie=cookieOf(await other.start());
+ assert.equal((await run(other.callback(779),null,otherCookie,origin,other.mock)).status,303);
+ assert.equal((await run(link,null,otherCookie)).status,404);
+});
+test("PDF preserves products across page breaks and escapes special characters",async()=>{
+ const {receiptPDF}=await import("./receipt-pdf.mjs");
+ const lines=Array.from({length:30},(_,i)=>({qty:1,model:"Item-"+String(i).padStart(2,"0"),variant:"Sillón (A) \\ B",unit:10000,line:10000}));
+ const make=n=>receiptPDF({ref:"DEMO-01234",stage:0,mode:"retiro",total:n*10000,merchandise:n*10000,shipping:0,extras:0,tax:{base:n*10000,tax:0},date:"2026-12-26T13:30:00Z",lines:lines.slice(0,n)});
+ for(const n of [1,10,11,16,30]){
+  const pdf=make(n),xref=Number(pdf.match(/startxref\n(\d+)/)[1]);
+  assert.equal(pdf.slice(xref,xref+4),"xref");assert.equal(pdf.length,Buffer.byteLength(pdf));
+  assert.equal((pdf.match(/Item-\d\d/g)||[]).length,n);
+  assert.equal((pdf.match(/Seguimiento de prueba/g)||[]).length,1);
+  assert.equal((pdf.match(/\/Type \/Page /g)||[]).length,n<=10?1:n<=26?2:3);
+  assert.match(pdf,/Simulaci\\363n completada/);assert.doesNotMatch(pdf,/Pago TEST confirmado/);
+  assert.ok(pdf.includes("Sill\\363n \\050A\\051 \\134 B"));
+ }
+});
