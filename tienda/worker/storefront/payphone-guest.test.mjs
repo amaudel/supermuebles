@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {createHmac} from "node:crypto";
+import {runInNewContext} from "node:vm";
+import {createHash,createHmac} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {guestCheckout,GUEST,ADMIN_GUEST,INTEGRATED} from "./payphone-guest.mjs";
 import {extractCatalog} from "./payphone-cart.mjs";
@@ -195,7 +196,7 @@ test("stale unpaid quotation never replaces a newly reviewed cart; pending TEST 
  assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,409);
  const newest=sqlite.prepare("SELECT id,status FROM payphone_guest_test WHERE id LIKE 'AUTO-TEST-%' ORDER BY rowid DESC LIMIT 1").get();
  sqlite.prepare("UPDATE payphone_guest_test SET updated_at=? WHERE id=?").run(new Date(Date.now()-901000).toISOString(),newest.id);
- assert.match(await (await run(GUEST,null,current)).text(),/Han pasado al menos 15 minutos/);
+ assert.match(await (await run(GUEST,null,current)).text(),/Volver a mi compra/);
  assert.equal((await run(GUEST,{action:"new-test"},current)).status,409);
  assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,303);
  assert.equal(sqlite.prepare("SELECT status FROM payphone_guest_test WHERE id=?").get(newest.id).status,"PAGO_SOLICITADO");
@@ -295,7 +296,7 @@ test("persistent timeout stays pending, then only one concurrent confirmation ca
  const check=()=>run(GUEST,{action:"reconcile"},cookie,origin,t.mock);
  assert.equal((await check()).status,409);assert.equal(t.stats.confirm,0);
  assert.match(await (await run(ADMIN_GUEST,null,admin)).text(),/Pagos por verificar/);
- assert.match(await (await run(GUEST,null,cookie)).text(),/Volver a verificar/);
+ assert.match(await (await run(GUEST,null,cookie)).text(),/Podrás volver a verificar en/);
  t.unlock();
  assert.equal((await run(t.callback(890),null,cookie,origin,t.mock)).status,409);
  const both=await Promise.all([check(),check()]);
@@ -384,7 +385,7 @@ test("a return with provider ID disables resume both during verification and aft
  const t=await checkoutFixture(),cookie=allCookies(await t.start()),form={action:"resume",reference:t.stats.tx};
  assert.equal((await run(t.callback(),null,cookie,origin,async()=>{throw Error("timeout")})).status,502);
  const html=await (await run(GUEST,null,cookie)).text();
- assert.match(html,/Volver a verificar/);assert.doesNotMatch(html,/Retomar pago|new-test/);
+ assert.match(html,/Podrás volver a verificar en/);assert.doesNotMatch(html,/Retomar pago|new-test/);
  assert.equal((await run(GUEST,form,cookie,origin,t.mock)).status,409);
  t.unlock();
  assert.equal((await run(GUEST,{action:"reconcile"},cookie,origin,t.mock)).status,303);
@@ -400,4 +401,66 @@ test("resume allows the PayPhone app form and skips unrecognized form URLs",asyn
   if(path.startsWith("/PayPhone/"))assert.equal(result.headers.get("Location"),url);
   else assert.equal(result.status,409);
  }
+});
+
+test("status reads are private, read-only and expose neither the link nor customer details",async()=>{
+ const t=await checkoutFixture(),cookie=allCookies(await t.start()),before=t.read();
+ const endpoint=GUEST+"?estado=1";
+ assert.deepEqual(await (await run(endpoint)).json(),{phase:"closed"});
+ const r=await run(endpoint,null,cookie,origin,t.mock);
+ assert.equal(r.headers.get("Cache-Control"),"no-store");
+ const state=await r.json();
+ assert.deepEqual(Object.keys(state).sort(),["phase","seconds"]);
+ assert.equal(state.phase,"resume");assert.ok(state.seconds>0&&state.seconds<=600);
+ const html=await (await run(GUEST,null,cookie)).text();
+ assert.match(html,/puedes volver ahora/);assert.doesNotMatch(html,/id="remaining"|15 minutos|10 minutos/);
+ assert.deepEqual(t.read(),before);assert.equal(t.stats.prepare,1);assert.equal(t.stats.confirm,0);
+ assert.equal((await run(t.callback(),null,cookie,origin,t.mock)).status,303);
+ assert.deepEqual(await (await run(endpoint,null,cookie)).json(),{phase:"closed"});
+});
+test("verification timer leads to a check on the same transaction, never a second payment",async()=>{
+ const t=await checkoutFixture(),cookie=allCookies(await t.start());
+ await run(t.callback(),null,cookie,origin,async()=>{throw Error("timeout")});
+ const poll=async()=> (await run(GUEST+"?estado=1",null,cookie,origin,t.mock)).json();
+ assert.equal((await poll()).phase,"checking");
+ const checking=await (await run(GUEST,null,cookie)).text();
+ assert.match(checking,/role="timer"/);assert.doesNotMatch(checking,/value="reconcile"|Retomar pago/);
+ t.unlock();
+ assert.equal((await poll()).phase,"verify");
+ const ready=await (await run(GUEST,null,cookie)).text();
+ assert.match(ready,/Volver a verificar con PayPhone/);assert.doesNotMatch(ready,/value="resume"|new-test/);
+ assert.equal(t.stats.confirm,0);assert.equal(t.stats.prepare,1);
+});
+test("pending UI counts down, pauses when hidden, reports offline errors and updates without posting",async()=>{
+ const t=await checkoutFixture(),cookie=cookieOf(await t.start());
+ const age=ms=>sqlite.prepare("UPDATE payphone_guest_test SET updated_at=? WHERE payment_reference=?").run(new Date(Date.now()-ms).toISOString(),t.stats.tx);
+ age(890000);
+ const page=await run(GUEST,null,cookie),html=await page.text();
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+ const digest=createHash("sha256").update(script).digest("base64");
+ assert.ok(page.headers.get("Content-Security-Policy").includes("script-src 'sha256-"+digest+"'"));
+ const note={},clock={},box={dataset:{phase:"waiting",seconds:"10"},addEventListener(){}};
+ let tick,click,now=0,offline=false,requests=0,destination;
+ const link={pathname:GUEST,addEventListener(name,fn){click=fn}};
+ const elements={"payment-state":box,"status-note":note,remaining:clock,"check-state":link};
+ const document={getElementById:key=>elements[key],addEventListener(){},hidden:false};
+ const fetch=async(path,init)=>{
+  requests++;assert.equal(path,GUEST+"?estado=1");assert.ok(!init.method);
+  if(offline)throw Error("offline");
+  return run(path,null,cookie,origin,t.mock);
+ };
+ runInNewContext(script,{document,window:{AbortSignal,fetch,addEventListener(){}},location:{replace:path=>destination=path},
+  Date:{now:()=>now},fetch,AbortSignal,setInterval:fn=>tick=fn},{timeout:1000});
+ assert.equal(clock.textContent,"0:10");
+ now=5000;tick();assert.equal(clock.textContent,"0:05");
+ document.hidden=true;now=11000;tick();assert.equal(requests,0);
+ document.hidden=false;offline=true;await tick();
+ assert.match(note.textContent,/conexión/);assert.equal(destination,undefined);
+ offline=false;await click({preventDefault(){}});
+ assert.match(note.textContent,/Estado actualizado/);
+ age(901000);now+=11000;await tick();
+ assert.equal(destination,GUEST);assert.equal(t.stats.prepare,1);assert.equal(t.stats.confirm,0);
+ const retry=await (await run(GUEST,null,cookie)).text();
+ assert.match(retry,/Volver a mi compra/);assert.match(retry,/name="no_payment" value="yes" required/);
+ assert.doesNotMatch(retry,/id="remaining"/);
 });
