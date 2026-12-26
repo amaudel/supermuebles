@@ -23,6 +23,30 @@ const hash=async t=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-25
 const guestCookie=req=>(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="))?.slice(COOKIE.length+1)||"";
 const securePage=(title,body,status=200,extra={})=>page(title,'<style>main{min-width:0;overflow-wrap:anywhere}button,a.btn{max-width:100%}</style>'+body,status,{"Referrer-Policy":"same-origin",...extra});
 const RETRY_WAIT=15*60*1000;
+const RESUME_COOKIE="sm_resume_test",RESUME_SECONDS=600;
+// Only reuse the original PayPhone form. Never accept a URL from the submitted form.
+function paymentForm(url){
+ const u=new URL(url);
+ return u.origin==="https://pay.payphonetodoesposible.com"&&!u.username&&!u.password&&!u.hash&&
+  /^\/(Anonymous|PayPhone)\/Index$/i.test(u.pathname)&&[...u.searchParams].length===1&&!!u.searchParams.get("paymentId");
+}
+const resumeProof=(env,row,value)=>mac(env.PAYPHONE_TOKEN,["sm-resume-v1",row.id,row.payment_reference,row.total_cents,value].join("."));
+async function resumeCookie(env,row,url){
+ const issued=now(),ttl=Math.min(RESUME_SECONDS,row.expires_at-issued);
+ if(ttl<=0||url.length>1800||!paymentForm(url))return "";
+ const value=(issued+ttl)+"."+btoa(url);
+ return RESUME_COOKIE+"="+value+"."+await resumeProof(env,row,value)+"; Path="+GUEST+"; Secure; HttpOnly; SameSite=Lax; Max-Age="+ttl;
+}
+async function resumeTarget(req,env,row){
+ if(!testEnabled(env)||row.status!=="PAGO_SOLICITADO"||row.provider_id!==null||!row.payment_reference||row.expires_at<=now())return null;
+ const cookie=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(RESUME_COOKIE+"="));
+ if(!cookie||cookie.length>2600)return null;
+ const [expiry,encoded,proof,...rest]=cookie.slice(RESUME_COOKIE.length+1).split(".");
+ if(rest.length||!validToken(proof)||!encoded||!/^\d+$/.test(expiry)||Number(expiry)<=now()||Number(expiry)>row.expires_at)return null;
+ if(!eq(proof,await resumeProof(env,row,expiry+"."+encoded)))return null;
+ const url=atob(encoded);
+ return paymentForm(url)?url:null;
+}
 const unusedQuote=row=>row.status==="COTIZADO"&&!row.payment_reference;
 const unverifiedAuto=row=>row.id.startsWith("AUTO-TEST-")&&row.status==="PAGO_SOLICITADO"&&row.provider_id===null;
 const expiredAuto=row=>unverifiedAuto(row)&&Date.now()-Date.parse(row.updated_at)>=RETRY_WAIT;
@@ -70,7 +94,7 @@ async function confirmedPage(row,events){
  const body='<style>main{max-width:620px;width:100%;padding:clamp(20px,5vw,38px);display:flex;flex-direction:column}main>small{display:none}main>b.badge{align-self:flex-start}h1{color:#18583f}.success-summary{background:#e7f3ec;border:1px solid #c5ded0;padding:18px;border-radius:12px;margin:16px 0}.success-summary h2{margin:0 0 4px;font-size:28px;letter-spacing:-.02em}.receipt-brand{display:block;width:158px;height:auto;margin:0 0 4px;order:-1}.receipt-info{border:1px solid #ded8ce;border-radius:10px;padding:14px}.receipt-info p{margin:6px 0}.receipt-info summary{cursor:pointer;font-weight:bold}.receipt-actions button,.receipt-actions a.btn{display:flex;gap:8px;justify-content:center;width:100%;box-sizing:border-box;margin:8px 0}.receipt-actions #print-confirmed{background:white;color:#594431;border:1px solid #a99f90}.receipt-actions svg{flex:none}.success-note{font-size:.88rem;color:#4c5b57}@media print{body{background:#fff;padding:0}main{border:0;padding:0;max-width:none}.receipt-actions,#cart-result{display:none}}</style><svg class="receipt-brand" role="img" aria-label="Supermuebles Cuenca" viewBox="0 0 1704 498"><use href="/img/logo.svg#logo"/></svg><div class="success-summary"><strong>✓ Pago TEST confirmado</strong><h2>Total '+fmt(row.total_cents)+' USD</h2><p>PayPhone verificó la transacción. No hubo cargo ni pedido real.</p></div><p class="success-note">Transacción: <strong>'+esc(row.provider_id)+'</strong> · Referencia: '+esc(row.payment_reference)+'</p><div class="receipt-info"><strong>Detalle de tu compra</strong>'+listItems(JSON.parse(row.lines_json))+'<p>Muebles con IVA: '+fmt(row.merchandise_cents)+'</p><p>'+deliveryCost(row)+'</p><p>Servicios: '+fmt(row.services_cents)+'</p><p>Base: '+fmt(row.base_cents)+' · IVA: '+fmt(row.tax_cents)+'</p><details><summary>Datos ficticios de entrega</summary>'+contactDetails(row)+'<p>'+timing(row)+'</p></details></div>'+trackingView(row,events)+'<p class="success-note" id="cart-result" role="status"></p><div class="receipt-actions"><button type="button" id="print-confirmed"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 8V3h12v5M6 17H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg>Imprimir o guardar comprobante</button>'+newTestForm+'<p><a href="/catalogo">Seguir viendo muebles</a></p></div><script>'+script+'</script>';
  return securePage("Compra TEST confirmada",body,200,{"Content-Security-Policy":"default-src 'none'; script-src 'sha256-"+digest+"'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
 }
-function viewGuest(row,catalog,events=[],settings){
+function viewGuest(row,catalog,events=[],settings,canResume=false){
  if(row.status==="INVITADO")return securePage("Elige tus muebles",guestCatalog(catalog,settings),200,{"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
  if(row.status==="SOLICITADO")return securePage("Solicitud recibida",summary(row)+contactDetails(row)+'<p>Subtotal con IVA: '+fmt(row.merchandise_cents)+'</p><p>La fábrica revisará tu solicitud TEST antes de habilitar el pago. Conserva este navegador y actualiza aquí para ver la cotización durante la vigencia de tu sesión.</p><p><a class="btn" href="'+GUEST+'">Actualizar cotización</a></p>'+newTestForm.replace("Iniciar otra compra TEST","Descartar esta solicitud y volver"));
  const common=summary(row)+contactDetails(row)+totals(row)+'<p>'+timing(row)+'</p>'+(row.terms?'<p>Condiciones TEST: '+esc(row.terms)+'</p>':'');
@@ -78,7 +102,23 @@ function viewGuest(row,catalog,events=[],settings){
  if(row.status==="PAGO_CONFIRMADO")return confirmedPage(row,events);
  if(row.status==="PAGO_CANCELADO")return securePage("Pago TEST cancelado",common+'<p>PayPhone confirmó la cancelación. No hubo cargo real.</p>'+newTestForm+guestBack);
  if(row.status==="PAGO_NO_INICIADO")return securePage("Pago no iniciado",common+'<p>No se abrió la pasarela. Tu carrito sigue guardado. Vuelve a revisarlo para iniciar una nueva prueba.</p>'+newTestForm);
- return securePage(row.interrupted_at?"Saliste de PayPhone sin confirmar":"Confirmación de pago pendiente",common+'<p>El pago todavía no está verificado. Si completaste algún pago o ingresaste datos de tarjeta, consulta a Supermuebles antes de repetirlo.</p> '+(row.provider_id?'<p>Si el resultado sigue pendiente, espera 30 segundos y verifica la misma transacción. No vuelvas a pagar.</p>'+confirmForm():'')+(expiredAuto(row)?'<p>Han pasado al menos 15 minutos sin una confirmación. Si no completaste el pago, puedes iniciar una nueva <strong>prueba</strong>. La anterior conservará su estado pendiente.</p>'+retryForm:unverifiedAuto(row)?'<p>Si no pudiste abrir PayPhone, espera '+Math.max(1,Math.ceil((RETRY_WAIT-(Date.now()-Date.parse(row.updated_at)))/60000))+' min y actualiza esta página. Podrás iniciar otra prueba si no completaste el pago.</p>':'')+guestBack);
+ const title=row.interrupted_at?"Saliste de PayPhone sin confirmar":"Confirmación de pago pendiente";
+ let actions='<p><strong>Total de la prueba '+fmt(row.total_cents)+'</strong></p>';
+ if(row.provider_id){
+  actions+='<p>Recibimos la referencia de PayPhone. Espera 30 segundos y verifica el resultado. No vuelvas a pagar.</p>'+confirmForm();
+ }else{
+  actions+='<p>La tienda aún no ha recibido la confirmación. Si ya pagaste o tienes dudas, no vuelvas a pagar. Consulta el estado.</p>';
+  if(canResume){
+   actions+='<form method="post" action="'+GUEST+'"><input type="hidden" name="action" value="resume"><input type="hidden" name="reference" value="'+esc(row.payment_reference)+'"><button type="submit">Retomar pago con PayPhone TEST</button></form><p>Solo si no pagaste. Se abrirá el mismo enlace, disponible hasta 10 minutos desde el inicio de la prueba.</p>';
+  }
+  actions+='<p><a class="btn" href="'+GUEST+'">Consultar estado de mi pago</a></p>';
+  if(expiredAuto(row)){
+   actions+='<h2>Intentar nuevamente</h2><p>Han pasado al menos 15 minutos sin una confirmación. Si no completaste el pago, puedes iniciar otra prueba con tu carrito. La anterior seguirá pendiente.</p>'+retryForm;
+  }else if(unverifiedAuto(row)&&!canResume){
+   actions+='<p>Ya no hay un enlace disponible para retomar. Si no pagaste, vuelve a consultar en '+Math.max(1,Math.ceil((RETRY_WAIT-(Date.now()-Date.parse(row.updated_at)))/60000))+' min para iniciar otra prueba con tu carrito.</p>';
+  }
+ }
+ return securePage(title,actions+'<details><summary>Ver detalle de mi compra</summary>'+common+'</details>',200,{"Referrer-Policy":"origin"});
 }
 async function createRequest(db,row,f,catalog,settings){
  if(f.get("test")!=="yes")throw Error("Confirma TEST");
@@ -154,7 +194,10 @@ async function guestPay(req,env,row,f,fetcher){
  try{
   const cancelProof=await mac(env.PAYPHONE_TOKEN,"sm-guest-cancel-v1."+tx);
   const p=await prepareTest(apiEnv(env),{id:tx,total:row.total_cents,base:row.tax_cents===0?0:row.base_cents,tax:row.tax_cents,exempt:row.tax_cents===0?row.total_cents:0,cancelProof},fetcher);
-  return redirect(p.card||p.phone,{"Referrer-Policy":"origin"});
+  const url=p.card||p.phone;
+  // A missing resume cookie must never make a successful Prepare look like a failure.
+  const cookie=await resumeCookie(env,{...row,payment_reference:tx},url).catch(()=>"");
+  return redirect(url,{"Referrer-Policy":"origin",...(cookie?{"Set-Cookie":cookie}:{})});
  }catch{await env.DB.prepare("UPDATE "+table+" SET status='PAGO_NO_INICIADO',updated_at=? WHERE id=? AND payment_reference=? AND status='PAGO_SOLICITADO'").bind(iso(),row.id,tx).run().catch(()=>{});return fail("Pago no iniciado","No se pudo abrir PayPhone TEST. Consulta a Supermuebles.",502);}
 }
 async function guestReturn(req,env,row,fetcher){
@@ -164,7 +207,7 @@ async function guestReturn(req,env,row,fetcher){
  if(u.searchParams.get("guestCancel")==="1"&&(!id||id==="0")){
   const ref=u.searchParams.get("ref")||"",proof=u.searchParams.get("proof")||"";
   if(ref!==row.payment_reference||(tx&&tx!==ref)||!eq(proof,await mac(env.PAYPHONE_TOKEN,"sm-guest-cancel-v1."+ref)))return fail("Pago no confirmado","La referencia no coincide.");
-  await env.DB.prepare("UPDATE "+table+" SET interrupted_at=COALESCE(interrupted_at,?),updated_at=? WHERE id=? AND status='PAGO_SOLICITADO' AND payment_reference=? AND provider_id IS NULL").bind(iso(),iso(),row.id,ref).run();return redirect(GUEST);
+  await env.DB.prepare("UPDATE "+table+" SET interrupted_at=? WHERE id=? AND status='PAGO_SOLICITADO' AND payment_reference=? AND provider_id IS NULL AND interrupted_at IS NULL").bind(iso(),row.id,ref).run();return redirect(GUEST);
  }
  if(tx!==row.payment_reference||!/^\d{1,15}$/.test(id)||Number(id)<=0||u.searchParams.getAll("id").length!==1||u.searchParams.getAll("clientTransactionId").length!==1)return fail("Pago no confirmado","La referencia no coincide.");
  const provider=Number(id);
@@ -261,7 +304,12 @@ async function integratedCheckout(req,env,getCatalog,fetcher,requestQuote){
   const locked=await byID(env.DB,row.id);
   const f=new URLSearchParams({test:"yes"});
   const payment=await guestPay(req,env,locked,f,fetcher);
-  if(payment.status===303)return integratedReply({next:payment.headers.get("Location"),resumed:false,orderId:row.id},200,cookie);
+  if(payment.status===303){
+   const reply=integratedReply({next:payment.headers.get("Location"),resumed:false,orderId:row.id},200,cookie);
+   const resume=payment.headers.get("Set-Cookie");
+   if(resume)reply.headers.append("Set-Cookie",resume);
+   return reply;
+  }
   return integratedReply({error:"No se pudo iniciar PayPhone TEST. Consulta el estado de la compra antes de intentar de nuevo.",next:GUEST},payment.status,cookie);
  }catch{return integratedReply({error:"No pudimos validar la compra. Consulta el estado de la prueba antes de repetir el pago."},400,cookie);}
 }
@@ -274,7 +322,7 @@ export async function guestCheckout(req,env,getCatalog,fetcher=fetch){
  try{
   let row=await byToken(env.DB,guestCookie(req));
   if(isReturn)return await guestReturn(req,env,row,fetcher);
-  if(req.method==="GET")return row?viewGuest(row,row.status==="INVITADO"?await getCatalog():null,row.status==="PAGO_CONFIRMADO"?await readTracking(env.DB,row.id):[],row.status==="INVITADO"?await readSettings(env.DB):undefined):securePage("Consulta de compra TEST",'<p>Todavía no tienes una compra de prueba en este navegador. Puedes iniciar el checkout sin crear una cuenta ni introducir códigos.</p><p><a class="btn" href="'+DEMO+'">Ir al checkout</a></p><p><a href="'+ENTRY+'">Tengo una invitación anterior</a></p>');
+  if(req.method==="GET")return row?viewGuest(row,row.status==="INVITADO"?await getCatalog():null,row.status==="PAGO_CONFIRMADO"?await readTracking(env.DB,row.id):[],row.status==="INVITADO"?await readSettings(env.DB):undefined,!!await resumeTarget(req,env,row)):securePage("Consulta de compra TEST",'<p>Todavía no tienes una compra de prueba en este navegador. Puedes iniciar el checkout sin crear una cuenta ni introducir códigos.</p><p><a class="btn" href="'+DEMO+'">Ir al checkout</a></p><p><a href="'+ENTRY+'">Tengo una invitación anterior</a></p>');
   if(req.method!=="POST")return fail("Método no permitido","No se inició ningún pago.",405);
   if(req.headers.get("Origin")!==ORIGIN||Number(req.headers.get("Content-Length")||0)>8000)return fail("Solicitud no autorizada","No se inició ningún pago.",403);
   if(env.LIMITE_PEDIDOS&&!(await env.LIMITE_PEDIDOS.limit({key:"guest-test:"+(req.headers.get("CF-Connecting-IP")||"local")})).success)return fail("Espera un momento","Demasiadas solicitudes.",429);
@@ -282,7 +330,12 @@ export async function guestCheckout(req,env,getCatalog,fetcher=fetch){
   if(action==="enter"){const code=f.get("token");row=await byToken(env.DB,code);if(!row)return fail("Invitación inválida","El enlace expiró o fue revocado.",401);return redirect(row.status==="INVITADO"?DEMO+"?invitado=1":GUEST,{"Set-Cookie":sessionCookie(code,row)});}
   if(!row)return fail("Invitación requerida","Abre tu enlace privado de prueba.",401);
   if(action==="request"){if(row.status!=="INVITADO")return redirect(GUEST);await createRequest(env.DB,row,f,await getCatalog(),await readSettings(env.DB));return redirect(GUEST);}
-   if(action==="reconcile")return verifyPayment(env,row,row.provider_id,fetcher);
+  if(action==="resume"){
+   const url=await resumeTarget(req,env,row);
+   if(!url||f.get("reference")!==row.payment_reference)return fail("Enlace no disponible","Consulta el estado de la compra. No se inició otro pago.",409);
+   return redirect(url,{"Referrer-Policy":"origin"});
+  }
+  if(action==="reconcile")return verifyPayment(env,row,row.provider_id,fetcher);
   if(action==="new-test"){
    if(env.COMMERCE_MODE==="PRODUCTION"||env.PAYPHONE_MODE==="PRODUCTION"||env.PAYPHONE_MODE==="LIVE")return fail("Prueba no disponible","No se inició ningún pago.",403);
    if(!["PAGO_CONFIRMADO","PAGO_CANCELADO","PAGO_NO_INICIADO","SOLICITADO"].includes(row.status)&&!unusedQuote(row)&&!(expiredAuto(row)&&f.get("no_payment")==="yes"))return fail("Compra pendiente","Consulta el estado de la compra. No repitas el pago.",409);

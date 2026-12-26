@@ -48,7 +48,8 @@ test("cancellation return is authenticated, preserves pending state, and cannot 
  const a=await invite();await run(GUEST,{action:"request",test:"yes",profile:"demo1",address:"domicilio1",city:"retiro",service:"puerta","q_5-1":"1"},a.cookie);
  let cancel,remoteTx,prepared=0;
  const mocked=async(url,opt)=>{prepared++;const p=JSON.parse(opt.body);remoteTx=p.clientTransactionId;cancel=p.cancellationUrl;return Response.json({paymentId:"fake",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=cancel"});};
- assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,mocked)).status,303);
+ const paidForm=await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,mocked);
+ assert.equal(paidForm.status,303);
  const u=new URL(cancel);u.searchParams.set("id","0");u.searchParams.set("clientTransactionId",remoteTx);
  const callback=u.pathname+u.search;
  const forged=new URL(u);forged.searchParams.set("proof","0".repeat(64));
@@ -59,6 +60,8 @@ test("cancellation return is authenticated, preserves pending state, and cannot 
  assert.equal((await run(callback,null,a.cookie)).status,303);
  const row=sqlite.prepare("SELECT status,interrupted_at FROM payphone_guest_test WHERE id=?").get(a.id);
  assert.equal(row.status,"PAGO_SOLICITADO");assert.ok(row.interrupted_at);
+ const resumed=await run(GUEST,{action:"resume",reference:remoteTx},a.cookie+"; "+allCookies(paidForm),origin,mocked);
+ assert.equal(resumed.status,303);assert.equal(resumed.headers.get("Location"),paidForm.headers.get("Location"));
  assert.match(await (await run(GUEST,null,a.cookie)).text(),/Saliste de PayPhone sin confirmar/);assert.match(await (await run(ADMIN_GUEST,null,admin)).text(),/SALIDA DE PAYPHONE · NO CONFIRMADO/);
  assert.equal((await run(GUEST,{action:"pay",test:"yes"},a.cookie,origin,mocked)).status,409);assert.equal(prepared,1);
 });
@@ -321,4 +324,80 @@ test("live mode blocks a pending check even when the original session was TEST",
  const r=await guestCheckout(req(t.callback(),null,cookie),live,get,t.mock);
  assert.equal(r.status,400);assert.equal(t.stats.confirm,0);
  assert.equal(t.read().status,"PAGO_SOLICITADO");
+});
+
+const allCookies=response=>response.headers.getSetCookie().map(c=>c.split(";")[0]).join("; ");
+test("checkout can resume the same PayPhone form without another Prepare or a sliding expiry",async()=>{
+ const {protectPrivateResponse}=await import("./payphone-public.mjs");
+ const t=await checkoutFixture(),first=protectPrivateResponse(INTEGRATED,await t.start());
+ const cookies=first.headers.getSetCookie(),cookie=allCookies(first),out=await first.json();
+ assert.equal(cookies.length,2);
+ assert.match(cookies[1],/^sm_resume_test=.+; Path=\/pedido\/invitado-prueba; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
+ const before=t.read(),form={action:"resume",reference:t.stats.tx};
+ const page=await run(GUEST,null,cookie),html=await page.text();
+ assert.equal(page.headers.get("Cache-Control"),"no-store");
+ assert.match(html,/Retomar pago con PayPhone TEST/);assert.match(html,/Consultar estado de mi pago/);
+ assert.doesNotMatch(html,/paymentId=|sm_resume_test|new-test/);
+ assert.ok(html.includes('name="reference" value="'+t.stats.tx+'"'));
+ const replay=await t.start(t.mock,t.body,INTEGRATED,cookieOf(first));
+ assert.equal((await replay.json()).next,GUEST);assert.equal(replay.headers.getSetCookie().length,1);
+ for(let i=0;i<2;i++){
+  const r=await run(GUEST,form,cookie,origin,t.mock);
+  assert.equal(r.status,303);assert.equal(r.headers.get("Location"),out.next);
+  assert.equal(r.headers.get("Referrer-Policy"),"origin");assert.equal(r.headers.has("Set-Cookie"),false);
+ }
+ assert.deepEqual(t.read(),before);assert.equal(t.stats.prepare,1);assert.equal(t.stats.confirm,0);
+});
+test("resume rejects mismatched session, tampering, stale tab, production and foreign origin",async()=>{
+ const a=await checkoutFixture(),r=await a.start(),cookie=allCookies(r),form={action:"resume",reference:a.stats.tx};
+ const b=await checkoutFixture(),other=await b.start();
+ const bad=cookie.slice(0,-1)+(cookie.endsWith("a")?"b":"a");
+ for(const c of [cookieOf(r),bad,cookie.replace(cookieOf(r),cookieOf(other))]){
+  assert.doesNotMatch(await (await run(GUEST,null,c)).text(),/Retomar pago/);
+  assert.equal((await run(GUEST,form,c)).status,409);
+ }
+ assert.equal((await run(GUEST,{...form,reference:b.stats.tx},cookie)).status,409);
+ assert.equal((await run(GUEST,form,cookie,"https://example.invalid")).status,403);
+ assert.equal((await guestCheckout(req(GUEST,form,cookie),{...env,PAYPHONE_MODE:"LIVE"},get,a.mock)).status,409);
+ assert.equal(a.stats.prepare,1);assert.equal(b.stats.prepare,1);
+});
+test("expired form cannot restart payment, even after a repeated exit callback",async()=>{
+ const t=await checkoutFixture();let exit;
+ const first=await t.start((url,init)=>{exit=new URL(JSON.parse(init.body).cancellationUrl);return t.mock(url,init)});
+ const cookie=allCookies(first),row=t.read(),clock=Date.now,start=clock(),again={action:"new-test",no_payment:"yes"};
+ try{
+  Date.now=()=>start+601000;
+  assert.equal((await run(GUEST, {action:"resume",reference:t.stats.tx},cookie)).status,409);
+  assert.doesNotMatch(await (await run(GUEST,null,cookie)).text(),/Retomar pago|new-test/);
+  assert.equal((await run(GUEST,again,cookie)).status,409);
+  for(let i=0;i<2;i++)assert.equal((await run(exit.pathname+exit.search,null,cookie)).status,303);
+  assert.equal(t.read().updated_at,row.updated_at);
+  Date.now=()=>start+901000;
+  assert.match(await (await run(GUEST,null,cookie)).text(),/Intentar nuevamente/);
+  assert.equal((await run(GUEST,{action:"new-test"},cookie)).status,409);
+  const restart=await run(GUEST,again,cookie);
+  assert.equal(restart.headers.get("Location"),"/pedido/compra-demo?nuevo=1&paso=entrega");
+  assert.equal(t.stats.prepare,1);assert.equal(t.read().status,"PAGO_SOLICITADO");
+ }finally{Date.now=clock}
+});
+test("a return with provider ID disables resume both during verification and after approval",async()=>{
+ const t=await checkoutFixture(),cookie=allCookies(await t.start()),form={action:"resume",reference:t.stats.tx};
+ assert.equal((await run(t.callback(),null,cookie,origin,async()=>{throw Error("timeout")})).status,502);
+ const html=await (await run(GUEST,null,cookie)).text();
+ assert.match(html,/Volver a verificar/);assert.doesNotMatch(html,/Retomar pago|new-test/);
+ assert.equal((await run(GUEST,form,cookie,origin,t.mock)).status,409);
+ t.unlock();
+ assert.equal((await run(GUEST,{action:"reconcile"},cookie,origin,t.mock)).status,303);
+ assert.equal(t.read().status,"PAGO_CONFIRMADO");
+ assert.equal((await run(GUEST,form,cookie,origin,t.mock)).status,409);assert.equal(t.stats.prepare,1);
+});
+test("resume allows the PayPhone app form and skips unrecognized form URLs",async()=>{
+ for(const path of ["/PayPhone/Index?paymentId=abc%2B123","/other?paymentId=abc","/Anonymous/Index?paymentId=a&paymentId=b"]){
+  const t=await checkoutFixture(),url="https://pay.payphonetodoesposible.com"+path;
+  const r=await t.start(async(_,init)=>{t.stats.tx=JSON.parse(init.body).clientTransactionId;return Response.json({paymentId:"fake",payWithPayPhone:url})});
+  assert.equal(r.status,200);
+  const result=await run(GUEST,{action:"resume",reference:t.stats.tx},allCookies(r),origin,t.mock);
+  if(path.startsWith("/PayPhone/"))assert.equal(result.headers.get("Location"),url);
+  else assert.equal(result.status,409);
+ }
 });
