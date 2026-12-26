@@ -90,7 +90,28 @@ for(const width of (process.env.WIDTHS||"360,390,768,1024,1440,1920").split(",")
  await p.click("#step2");await p.waitForSelector("#city");
  assert.equal(await p.locator("#step2").getAttribute("aria-current"),"step");
  const elapsed=Date.now()-start;assert.ok(elapsed<60000);
- await p.selectOption("#city","quito");
+ // Regressions on the checkout path only. No order, quote submission or payment.
+ assert.ok(await p.isVisible("#check-status"));
+ await p.selectOption("#city","otro");
+ await p.click("#review");await p.waitForSelector("#error:not([hidden])");
+ assert.match(await p.innerText("#error"),/ciudad de prueba/);
+ await p.selectOption("#destination","loja");
+ await p.click("#review");await p.waitForSelector("#request-quote");
+ assert.match(await p.innerText("#reviewbody"),/Loja/);
+ assert.equal(await p.isVisible("#payphone-test"),false);
+ await p.click("#edit");await p.selectOption("#city","cuenca");
+ await p.locator("#extra-options summary").click();await p.selectOption("#access","escaleras");
+ await p.reload();await p.click("#step3");await p.waitForSelector("#request-quote");
+ assert.match(await p.innerText("#reviewbody"),/Cuenca.*Escaleras/);
+ assert.match(await p.innerText("#reviewbody"),/Comedor Gabriela/);
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ await p.click("#edit");await p.selectOption("#city","retiro");
+ assert.equal(await p.isVisible("#pickup"),true);
+ await p.click("#review");await p.waitForSelector("#accept");
+ assert.match(await p.innerText("#reviewbody"),/Turi/);
+ assert.doesNotMatch(await p.innerText("body"),/Hasta la puerta|Envío estándar gratis/);
+ await p.click("#edit");await p.selectOption("#city","quito");
+ await p.selectOption("#access","planta");
  for(const action of ["#privacy-close","Escape","#privacy-back"]){
    await p.click("#privacy-open");
    await p.waitForSelector("#privacy-body .legal");

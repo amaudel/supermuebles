@@ -16,7 +16,7 @@ async function post(env, path, body, fetcher) {
       body:JSON.stringify(body), signal:AbortSignal.timeout(10000)
     });
   } catch {
-    throw new Error("PayPhone no respondió");
+    throw Object.assign(new Error("PayPhone no respondió"),{code:"PAYPHONE_NETWORK"});
   }
   if (!r.ok) {
     // Only expose machine-readable numeric codes; never remote messages or credentials.

@@ -17,7 +17,7 @@ const db={prepare(sql){const st=sqlite.prepare(sql),ops=(...a)=>({async first(){
 const env={DB:db,ADMIN_CODE:"fixture-only"},get=()=>loadCatalog(db,base);
 const req=(p,b,origin=o)=>new Request(o+p,{method:b?"POST":"GET",headers:{origin,"Content-Type":"application/json"},...(b?{body:JSON.stringify(b)}:{})});
 test("anonymous checkout renders customer path, honest test banner, real logo and CSP-valid script",async()=>{const r=await customerDemo(req(DEMO),env,get);assert.equal(r.status,200);assert.equal(r.headers.get("Referrer-Policy"),"origin","Payphone must receive the registered site origin when the browser navigates to the gateway");const t=await r.text(),s=t.match(/<script>([\s\S]*?)<\/script>/)[1];assert.match(t,/sin crear una cuenta/);assert.match(t,/\/img\/logo.svg#logo/);assert.doesNotMatch(t,/action="\/api\/admin/);assert.doesNotThrow(()=>new Function(s));assert.match(r.headers.get("Content-Security-Policy"),new RegExp("sha256-"+createHash("sha256").update(s).digest("base64").replace(/[+\/]/g,"\\$&")));});
-test("free standard shipping in all four cities and pickup, no fictional surcharge",async()=>{for(const city of ["cuenca","quito","guayaquil","otro","retiro"]){const q=await demoQuote(await get(),settings,DEFAULT_POLICY,{...payload,city});assert.equal(q.shipping,0);assert.equal(q.total,18000);assert.equal(q.extras,0);assert.equal(q.etaConfirmed,false);}});
+test("free standard shipping in named cities and pickup, no fictional surcharge",async()=>{for(const city of ["cuenca","quito","guayaquil","retiro"]){const q=await demoQuote(await get(),settings,DEFAULT_POLICY,{...payload,city});assert.equal(q.shipping,0);assert.equal(q.total,18000);assert.equal(q.extras,0);assert.equal(q.etaConfirmed,false);}});
 test("special service blocks payment but retains free shipping",async()=>{for(const patch of [{service:"armado"},{access:"escaleras"},{custom:true}]){const q=await demoQuote(await get(),settings,DEFAULT_POLICY,{...payload,...patch});assert.equal(q.available,false);assert.equal(q.shipping,0);assert.equal(q.total,null);assert.equal(q.extras,null);}});
 test("server rejects spoofed prices, invalid or duplicate SKU, excessive quantity and private data",async()=>{const c=await get();assert.throws(()=>cartLines(c,[["05-1",1]]));assert.throws(()=>cartLines(c,[["5-1",1],["5-1",2]]));assert.throws(()=>cartLines(c,[["5-1",100]]));assert.throws(()=>cartLines(c,[["4-1",1]]));assert.equal(cartLines(c,[["5-1",2]]).merchandise,36000);assert.equal((await customerDemo(req(DEMO_API,{...payload,total:1}),env,get)).status,400);assert.equal((await customerDemo(req(DEMO_API,{...payload,name:"Ejemplo"}),env,get)).status,400);assert.equal((await customerDemo(req(DEMO_API,payload,"https://otro.invalid"),env,get)).status,403);});
 test("quote and simulated receipt use one server total; no provider, orders, email or personal data storage",async()=>{let r=await customerDemo(req(DEMO_API,payload),env,get);assert.equal(r.status,200);const q=await r.json();assert.equal(q.total,18000);r=await customerDemo(req(DEMO_API,{...payload,action:"simulate",quote:q.quote,consent:true}),env,get);assert.equal(r.status,200);const receipt=await r.json();assert.equal(receipt.total,q.total);assert.equal(receipt.providerConfirmed,false);assert.equal(receipt.emailSent,false);assert.match(receipt.receipt,/^DEMO-/);assert.equal(sqlite.prepare("SELECT count(*) n FROM orders").get().n,0);assert.equal((await customerDemo(req(DEMO_API,{...payload,action:"simulate",quote:q.quote,consent:false}),env,get)).status,409);assert.equal((await customerDemo(req(DEMO_API,{...payload,items:[["5-1",2]],action:"simulate",quote:q.quote,consent:true}),env,get)).status,409);});
@@ -50,4 +50,21 @@ test("simulated receipt for factory pickup carries the pickup mode without a pay
  const response=await customerDemo(req(DEMO_API,{...pickup,action:"simulate",quote:q.quote,consent:true}),env,get);
  assert.equal(response.status,200);const receipt=await response.json();
  assert.equal(receipt.mode,"retiro");assert.equal(receipt.providerConfirmed,false);assert.equal(receipt.emailSent,false);assert.equal(sqlite.prepare("SELECT count(*) n FROM orders").get().n,0);
+});
+
+test("other city requires a known fixture, not a free-form address or a direct charge",async()=>{
+ const other={...payload,city:"otro"};
+ for(const destination of [undefined,"","private address","constructor",["loja"]]){
+  assert.equal((await customerDemo(req(DEMO_API,{...other,destination}),env,get)).status,400);
+ }
+ const data={...other,destination:"loja"};
+ const q=await demoQuote(await get(),settings,DEFAULT_POLICY,data);
+ assert.equal(q.city,"Loja");assert.match(q.fixture.address,/Loja/);
+ assert.equal(q.available,false);assert.equal(q.total,null);assert.equal(q.shipping,null);
+ assert.equal((await customerDemo(req(DEMO_API,{...data,action:"simulate",consent:true,quote:q.quote}),env,get)).status,409);
+});
+test("pickup ignores any previously selected delivery services and access",async()=>{
+ const q=await demoQuote(await get(),settings,DEFAULT_POLICY,{...payload,city:"retiro",service:"armado",access:"escaleras"});
+ assert.equal(q.available,true);assert.equal(q.service,"Retiro en fábrica");assert.equal(q.access,null);
+ assert.equal(q.shipping,0);assert.equal(q.extras,0);assert.equal(q.total,18000);
 });

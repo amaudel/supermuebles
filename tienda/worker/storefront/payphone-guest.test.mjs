@@ -199,3 +199,126 @@ test("stale unpaid quotation never replaces a newly reviewed cart; pending TEST 
  sqlite.prepare("UPDATE payphone_guest_test SET provider_id=999 WHERE id=?").run(newest.id);
  assert.equal((await run(GUEST,{action:"new-test",no_payment:"yes"},current)).status,409);
 });
+
+
+// Integration cases: all provider calls are intercepted, D1 runs in memory.
+async function checkoutFixture(options={}){
+ const {customerDemo,DEMO_API}=await import("./payphone-customer-demo.mjs");
+ const {QUOTE_REQUEST}=await import("./payphone-guest.mjs");
+ sqlite.prepare("UPDATE payphone_guest_test SET created_at=? WHERE id LIKE 'AUTO-TEST-%'").run(new Date(Date.now()-90000000).toISOString());
+ const p={action:"quote",items:[["5-1",2]],city:"cuenca",service:"puerta",access:"planta",profile:"demo2",address:"domicilio2",custom:false,...options};
+ const post=(path,data,cookie="")=>new Request(origin+path,{method:"POST",headers:{origin,cookie,"Content-Type":"application/json"},body:JSON.stringify(data)});
+ const q=await (await customerDemo(post(DEMO_API,p),env,get)).json();
+ const body={attempt:crypto.randomUUID(),cart:{...p,action:q.available?"simulate":"request",consent:true,quote:q.quote}};
+ const stats={prepare:0,confirm:0};
+ const mock=async(url,init)=>{
+  const data=JSON.parse(init.body);
+  if(url.endsWith("/Prepare")){
+   stats.prepare++;stats.tx=data.clientTransactionId;stats.amount=data.amount;
+   return Response.json({paymentId:"fake",payWithCard:"https://pay.payphonetodoesposible.com/Anonymous/Index?paymentId=mock"});
+  }
+  stats.confirm++;
+  assert.equal(data.clientTxId,stats.tx);
+  return Response.json({transactionId:data.id,clientTransactionId:stats.tx,amount:stats.amount,currency:"USD",statusCode:3,transactionStatus:"Approved"});
+ };
+ const start=(fetcher=mock,input=body,path=q.available?INTEGRATED:QUOTE_REQUEST,cookie="")=>guestCheckout(post(path,input,cookie),env,get,fetcher);
+ const callback=(id=871)=>"/pago/resultado?id="+id+"&clientTransactionId="+stats.tx;
+ const read=()=>sqlite.prepare("SELECT * FROM payphone_guest_test WHERE payment_reference=?").get(stats.tx);
+ const unlock=()=>sqlite.prepare("UPDATE payphone_guest_test SET updated_at=? WHERE payment_reference=?").run(new Date(Date.now()-31000).toISOString(),stats.tx);
+ return {q,body,stats,mock,start,callback,read,unlock};
+}
+const cookieOf=r=>r.headers.get("Set-Cookie").split(";")[0];
+
+test("two Gabriela chairs on stairs go to the TEST admin once, approval unlocks only the quoted total",async()=>{
+ const t=await checkoutFixture({access:"escaleras"});
+ assert.equal(t.q.available,false);
+ assert.equal((await t.start(t.mock,{...t.body,cart:{...t.body.cart,action:"simulate"}},INTEGRATED)).status,409);
+ assert.equal((await t.start(t.mock,{...t.body,cart:{...t.body.cart,consent:false}})).status,400);
+ assert.equal((await t.start(t.mock,{...t.body,cart:{...t.body.cart,items:[["5-1",3]]}})).status,409);
+ const first=await t.start(),cookie=cookieOf(first),out=await first.json();
+ assert.equal(out.next,GUEST);assert.equal(out.resumed,false);
+ assert.equal((await (await t.start()).json()).resumed,true);
+ const row=sqlite.prepare("SELECT * FROM payphone_guest_test WHERE id=?").get(out.orderId);
+ assert.equal(row.status,"SOLICITADO");assert.equal(row.merchandise_cents,36000);assert.equal(row.total_cents,null);
+ assert.equal(JSON.parse(row.delivery_json).access,"escaleras");
+ assert.equal((await run(GUEST,{action:"pay",test:"yes"},cookie,origin,t.mock)).status,409);
+ for(const [path,session] of [[GUEST,cookie],[ADMIN_GUEST,admin]]){
+  const html=await (await run(path,null,session)).text();
+  for(const re of [/Escaleras/,/Cuenca/,/2 × Comedor Gabriela · Sillas laterales/,/360.00/])assert.match(html,re);
+ }
+ assert.equal(t.stats.prepare,0);
+ const approval={action:"approve",test:"yes",id:row.id,shipping:"0",services:"25"};
+ assert.equal((await run(ADMIN_GUEST,approval,cookie)).status,401);
+ assert.equal((await run(ADMIN_GUEST,approval,admin)).status,303);
+ assert.equal((await run(ADMIN_GUEST,approval,admin)).status,400);
+ const ready=await run(GUEST,null,cookie);assert.match(await ready.text(),/385.00 USD/);assert.equal(ready.headers.get("Referrer-Policy"),"origin");
+ assert.equal((await run(GUEST,{action:"pay",test:"yes"},cookie,origin,t.mock)).status,303);
+ assert.equal(t.stats.amount,38500);
+ assert.equal((await run(t.callback(),null,cookie,origin,t.mock)).status,303);
+ assert.equal(t.read().status,"PAGO_CONFIRMADO");assert.equal(t.stats.prepare,1);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM orders").get().n,0);
+});
+test("other destinations and custom pickup require explicit review before PayPhone",async()=>{
+ for(const opt of [{city:"otro",destination:"loja"},{city:"retiro",custom:true}]){
+  const t=await checkoutFixture(opt),r=await t.start(),cookie=cookieOf(r);
+  assert.equal(t.stats.prepare,0);
+  const html=await (await run(GUEST,null,cookie)).text();
+  assert.match(html,opt.custom?/Personalización/:/Loja/);
+  if(opt.custom)assert.doesNotMatch(html,/Hasta la puerta/);
+  assert.match(html,/Solicitud recibida/);
+ }
+});
+test("failed Prepare allows a fresh explicit TEST attempt without retrying the first one",async()=>{
+ const t=await checkoutFixture();let n=0;
+ const r=await t.start(async()=>{n++;throw Error("timeout")}),cookie=cookieOf(r);
+ assert.equal(r.status,502);assert.equal(n,1);
+ assert.match(await (await run(GUEST,null,cookie)).text(),/Iniciar otra compra TEST/);
+ assert.equal((await run(GUEST,{action:"new-test"},cookie)).status,303);
+ assert.equal((await (await t.start()).json()).resumed,true);
+ assert.equal(t.stats.prepare,0);
+});
+test("network recovery rechecks only Confirm on the same reference",async()=>{
+ const t=await checkoutFixture({city:"retiro"}),cookie=cookieOf(await t.start());let tries=0;
+ const flaky=async(u,o)=>{if(++tries===1)throw Error("offline");return t.mock(u,o)};
+ assert.equal((await run(t.callback(),null,cookie,origin,flaky)).status,303);
+ assert.equal(t.read().status,"PAGO_CONFIRMADO");assert.equal(t.stats.prepare,1);assert.equal(tries,2);
+ const result=await (await run(GUEST,null,cookie)).text();
+ assert.match(result,/Retiro en Turi sin costo/);assert.doesNotMatch(result,/Hasta la puerta|Entrega orientativa|Envío: /);
+});
+test("persistent timeout stays pending, then only one concurrent confirmation can finish",async()=>{
+ const t=await checkoutFixture(),cookie=cookieOf(await t.start());let attempts=0;
+ assert.equal((await run(t.callback(),null,cookie,origin,async()=>{attempts++;throw Error("timeout")})).status,502);
+ assert.equal(attempts,2);assert.equal(t.read().status,"PAGO_SOLICITADO");
+ const check=()=>run(GUEST,{action:"reconcile"},cookie,origin,t.mock);
+ assert.equal((await check()).status,409);assert.equal(t.stats.confirm,0);
+ assert.match(await (await run(ADMIN_GUEST,null,admin)).text(),/Pagos por verificar/);
+ assert.match(await (await run(GUEST,null,cookie)).text(),/Volver a verificar/);
+ t.unlock();
+ assert.equal((await run(t.callback(890),null,cookie,origin,t.mock)).status,409);
+ const both=await Promise.all([check(),check()]);
+ assert.deepEqual(both.map(r=>r.status).sort(),[303,409]);
+ assert.equal(t.stats.prepare,1);assert.equal(t.stats.confirm,1);assert.equal(t.read().status,"PAGO_CONFIRMADO");
+});
+test("unmatched amount remains pending until administrator rechecks the same operation",async()=>{
+ const t=await checkoutFixture(),cookie=cookieOf(await t.start());let attempts=0;
+ assert.equal((await run(t.callback(),null,cookie,origin,async()=>{attempts++;return Response.json({statusCode:3,transactionStatus:"Approved",transactionId:871,clientTransactionId:t.stats.tx,amount:1,currency:"USD"})})).status,502);
+ assert.equal(attempts,1);assert.equal(t.read().status,"PAGO_SOLICITADO");t.unlock();
+ const check={action:"reconcile",id:t.read().id};
+ assert.equal((await run(ADMIN_GUEST,check,cookie,origin,t.mock)).status,401);
+ assert.equal((await run(ADMIN_GUEST,check,admin,origin,t.mock)).status,303);
+ assert.equal(t.read().status,"PAGO_CONFIRMADO");assert.equal(t.stats.prepare,1);
+});
+test("discarded request cannot be approved and never calls Prepare",async()=>{
+ const t=await checkoutFixture({access:"escaleras"}),first=await t.start(),cookie=cookieOf(first),result=await first.json();
+ assert.equal((await run(GUEST,{action:"new-test"},cookie)).status,303);
+ const approve={action:"approve",test:"yes",id:result.orderId,shipping:"0",services:"25"};
+ assert.equal((await run(ADMIN_GUEST,approve,admin)).status,400);
+ assert.equal(t.stats.prepare,0);
+});
+test("live mode blocks a pending check even when the original session was TEST",async()=>{
+ const t=await checkoutFixture(),cookie=cookieOf(await t.start());
+ const live={...env,PAYPHONE_MODE:"LIVE"};
+ const r=await guestCheckout(req(t.callback(),null,cookie),live,get,t.mock);
+ assert.equal(r.status,400);assert.equal(t.stats.confirm,0);
+ assert.equal(t.read().status,"PAGO_SOLICITADO");
+});
